@@ -89,15 +89,12 @@ export const REAL_SCANS = {
 export const REAL_3D_PLANT_URLS = {
   fern_02: {
     gltf: 'https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/fern_02/fern_02_1k.gltf',
-    diffUri: 'https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/fern_02/fern_02_diff_1k.jpg',
   },
   calathea_orbifolia_01: {
     gltf: 'https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/calathea_orbifolia_01/calathea_orbifolia_01_1k.gltf',
-    diffUri: 'https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/calathea_orbifolia_01/calathea_orbifolia_01_diff_1k.jpg',
   },
   flower_gazania: {
     gltf: 'https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/flower_gazania/flower_gazania_1k.gltf',
-    diffUri: 'https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/flower_gazania/flower_gazania_diff_1k.jpg',
   },
 };
 
@@ -122,8 +119,7 @@ function fallbackPlantGeo(kind) {
 
 export async function loadReal3DPlantGeometries() {
   const manager = new THREE.LoadingManager();
-  const neutralLeafSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="#78965a"/></svg>';
-  const neutralLeafTexture = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(neutralLeafSvg);
+  const neutralLeafTexture = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOomBYFAALyAWlHwf2aAAAAAElFTkSuQmCC';
   manager.setURLModifier((url) => /\.(?:jpe?g|png|webp)(?:[?#].*)?$/i.test(url) ? neutralLeafTexture : url);
   const loader = new GLTFLoader(manager);
   loader.setCrossOrigin('anonymous');

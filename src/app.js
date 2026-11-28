@@ -165,6 +165,7 @@ function OasisApp() {
   const goldenScrubRef = useRef(0.5);
   const sunLightRef = useRef(null);
   const postMatRef = useRef(null);
+  const impostorUniformsRef = useRef([]);
 
   const [panelOpen, setPanelOpen] = useState(false);
   const [activePreset, setActivePreset] = useState('reference');
@@ -184,7 +185,7 @@ function OasisApp() {
     const width = container.clientWidth || window.innerWidth || 1344;
     const height = container.clientHeight || window.innerHeight || 768;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: true });
+    const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
     const getDpr = () => Math.min(window.devicePixelRatio || 1, 1.2);
     let curDpr = getDpr();
     renderer.setPixelRatio(curDpr);
@@ -200,7 +201,7 @@ function OasisApp() {
     rendererRef.current = renderer;
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.Fog('#e8c3a8', 40, 165);
+    scene.fog = new THREE.Fog('#e8c3a8', 78, 250);
 
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.2, 360);
     camera.position.set(0, 3.85, 18.6);
@@ -222,29 +223,34 @@ function OasisApp() {
 
     const sunLight = new THREE.DirectionalLight('#ffc97a', 4.25);
     sunLight.position.copy(SUN_DIRECTION).multiplyScalar(68);
+    sunLight.target.position.set(2.0, 0.0, 2.5);
     sunLight.castShadow = true;
-    sunLight.shadow.mapSize.set(512, 512);
-    sunLight.shadow.radius = 6.0;
-    sunLight.shadow.bias = -0.0005;
-    sunLight.shadow.normalBias = 0.04;
-    Object.assign(sunLight.shadow.camera, { left: -16, right: 16, top: 14, bottom: -14, near: 40, far: 95 });
+    sunLight.shadow.mapSize.set(1024, 1024);
+    sunLight.shadow.radius = 2.2;
+    sunLight.shadow.bias = -0.0004;
+    sunLight.shadow.normalBias = 0.03;
+    Object.assign(sunLight.shadow.camera, { left: -24, right: 24, top: 18, bottom: -16, near: 30, far: 115 });
     scene.add(sunLight);
+    scene.add(sunLight.target);
 
-    const bounceLight = new THREE.DirectionalLight('#f4cf96', 0.72);
+    const bounceLight = new THREE.DirectionalLight('#f4cf96', 0.28);
     bounceLight.position.set(14, 6, 22);
     scene.add(bounceLight);
 
     const sky = createSkyDome(SUN_DIRECTION);
     scene.add(sky);
     scene.add(createDesertTerrain(SUN_DIRECTION));
-    const palms = createPalmGrove(SUN_DIRECTION);
+    const palms = createPalmGrove(SUN_DIRECTION, renderer);
+    impostorUniformsRef.current = [...(palms.impostorUniformsList || [])];
     scene.add(palms.group);
     windRef.current = palms.windUniforms;
 
     loadReal3DPlantGeometries().then((realGeos) => {
       if (disposed) return;
-      const foliage = createOasisFoliage(realGeos);
+      const foliage = createOasisFoliage(realGeos, renderer);
+      impostorUniformsRef.current.push(...(foliage.impostorUniformsList || []));
       scene.add(foliage.group);
+      water.setReflectExclude(foliage.group);
       renderer.shadowMap.needsUpdate = true;
     });
 
@@ -494,6 +500,24 @@ function OasisApp() {
       return { x: null, z: null, nx, ny };
     }
 
+    let lastMainCalls = 0, lastMainTris = 0;
+    window.__oasis = {
+      triggerRippleNdc: (nx, ny) => {
+        const rect = renderer.domElement.getBoundingClientRect();
+        triggerClickRipple(rect.left + (nx * 0.5 + 0.5) * rect.width, rect.top + (-ny * 0.5 + 0.5) * rect.height);
+      },
+      scrubWakeNdc: (nx, ny) => {
+        const rect = renderer.domElement.getBoundingClientRect();
+        handleWakeTrail(rect.left + (nx * 0.5 + 0.5) * rect.width, rect.top + (-ny * 0.5 + 0.5) * rect.height, true);
+      },
+      getStats: () => ({
+        calls: lastMainCalls,
+        triangles: lastMainTris,
+        programs: renderer.info.programs ? renderer.info.programs.length : 0,
+        dpr: renderer.getPixelRatio(),
+      }),
+    };
+
     function triggerClickRipple(clientX, clientY) {
       const hit = intersectWater(clientX, clientY);
       if (!hit || hit.x === null) return;
@@ -559,6 +583,8 @@ function OasisApp() {
       postMat.uniforms.uGodrayWeight.value = 0.52 + (0.5 - Math.abs(scrubDelta)) * 0.10;
       renderer.setRenderTarget(postRT);
       renderer.render(scene, camera);
+      lastMainCalls = renderer.info.render.calls;
+      lastMainTris = renderer.info.render.triangles;
       renderer.setRenderTarget(null);
       renderer.render(postScene, postCam);
     }

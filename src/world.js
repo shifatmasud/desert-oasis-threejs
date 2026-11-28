@@ -204,12 +204,18 @@ function createDesertTerrain(sunDir) {
       .replace('#include <color_fragment>', /* glsl */ `
         #include <color_fragment>
         {
-          vec2 uvA = vTerrainWorldPos.xz * 0.14;
-          vec2 uvB = (mat2(0.798, -0.602, 0.602, 0.798) * vTerrainWorldPos.xz) * 0.085 + vec2(3.7, 1.9);
-          float tileBlend = smoothstep(0.22, 0.78, sNoise(vTerrainWorldPos.xz * 0.065));
-          vec3 scanSand = mix(texture2D(uSandDiff, uvA).rgb, texture2D(uSandDiff, uvB).rgb, tileBlend);
+          float camD = length(cameraPosition - vTerrainWorldPos);
+          float fineFade = 1.0 - smoothstep(10.0, 48.0, camD);
+          vec2 uvMed = vTerrainWorldPos.xz * 0.42;
+          vec2 uvFineA = vTerrainWorldPos.xz * 1.65;
+          vec2 uvFineB = (mat2(0.798, -0.602, 0.602, 0.798) * vTerrainWorldPos.xz) * 2.35 + vec2(3.7, 1.9);
+          float tileBlend = smoothstep(0.20, 0.80, sNoise(vTerrainWorldPos.xz * 0.18));
+          vec3 fineSand = mix(texture2D(uSandDiff, uvFineA).rgb, texture2D(uSandDiff, uvFineB).rgb, tileBlend);
+          vec3 medSand  = texture2D(uSandDiff, uvMed).rgb;
+          vec3 scanSand = mix(medSand, fineSand, 0.68 * fineFade + 0.22);
           float sandLuma = dot(scanSand, vec3(0.299, 0.587, 0.114));
-          float microTint = mix(0.94, 1.06, clamp((sandLuma - 0.18) * 1.6 + 0.5, 0.0, 1.0));
+          float microGrain = (sHash(floor(vTerrainWorldPos.xz * 58.0)) - 0.5) * 0.048 * fineFade;
+          float microTint = mix(0.91, 1.09, clamp((sandLuma - 0.22) * 1.8 + 0.5, 0.0, 1.0)) + microGrain;
           diffuseColor.rgb *= microTint;
         }
       `)
@@ -245,18 +251,20 @@ function createDesertTerrain(sunDir) {
           float farDemMask = smoothstep(-14.0, -30.0, vTerrainWorldPos.z);
           vec2 demSlope = vec2(dL - dR, dD - dU) * 0.22 * farDemMask;
 
-          vec2 sUvA = vTerrainWorldPos.xz * 0.28;
-          vec2 sUvB = (mat2(0.798, -0.602, 0.602, 0.798) * vTerrainWorldPos.xz) * 0.17 + vec2(2.1, 4.3);
-          float sMix = smoothstep(0.25, 0.75, sNoise(vTerrainWorldPos.xz * 0.07));
+          vec2 sUvA = vTerrainWorldPos.xz * 1.55;
+          vec2 sUvB = (mat2(0.798, -0.602, 0.602, 0.798) * vTerrainWorldPos.xz) * 2.25 + vec2(2.1, 4.3);
+          float sMix = smoothstep(0.22, 0.78, sNoise(vTerrainWorldPos.xz * 0.16));
           vec3 sandN = mix(texture2D(uSandNor, sUvA).xyz, texture2D(uSandNor, sUvB).xyz, sMix) * 2.0 - 1.0;
-          float wWarp = sNoise(vTerrainWorldPos.xz * 0.22) * 3.2;
-          float fineRip = sin(vTerrainWorldPos.z * 6.4 - vTerrainWorldPos.x * 2.2 + wWarp * 1.6) * 0.026 * nearFade * (0.35 + 0.65 * sNoise(vTerrainWorldPos.xz * 0.14));
-          float grainFade = 1.0 - smoothstep(5.0, 32.0, camDist);
-          vec2 dUvA = vTerrainWorldPos.xz * 0.095;
-          vec2 dUvB = (mat2(0.866, -0.500, 0.500, 0.866) * vTerrainWorldPos.xz) * 0.068 + vec2(5.2, 1.4);
+          float grainFade = 1.0 - smoothstep(6.0, 38.0, camDist);
+          float gMicroX = (sNoise(vTerrainWorldPos.xz * 26.0) - 0.5) * 0.09 * grainFade;
+          float gMicroZ = (sNoise(vTerrainWorldPos.xz * 26.0 + vec2(17.3, 9.1)) - 0.5) * 0.09 * grainFade;
+          float wWarp = sNoise(vTerrainWorldPos.xz * 0.18) * 2.6;
+          float fineRip = sin(vTerrainWorldPos.z * 7.8 - vTerrainWorldPos.x * 2.6 + wWarp * 1.4) * 0.032 * nearFade * (0.40 + 0.60 * sNoise(vTerrainWorldPos.xz * 0.14));
+          vec2 dUvA = vTerrainWorldPos.xz * 0.24;
+          vec2 dUvB = (mat2(0.866, -0.500, 0.500, 0.866) * vTerrainWorldPos.xz) * 0.18 + vec2(5.2, 1.4);
           vec3 duneRipN = mix(texture2D(uDuneRippleNor, dUvA).xyz, texture2D(uDuneRippleNor, dUvB).xyz, sMix) * 2.0 - 1.0;
           float duneRipMask = smoothstep(-6.0, -14.0, vTerrainWorldPos.z) * smoothstep(0.12, 0.85, vTerrainWorldPos.y);
-          vec2 totalPert = demSlope * 0.75 + duneRipN.xy * 0.24 * duneRipMask + vec2(fineRip * 0.25, fineRip) + sandN.xy * 0.10 * grainFade;
+          vec2 totalPert = demSlope * 0.68 + duneRipN.xy * 0.11 * duneRipMask + vec2(fineRip * 0.28 + gMicroX, fineRip + gMicroZ) + sandN.xy * 0.16 * grainFade;
 
           vec3 viewPerturb = (viewMatrix * vec4(totalPert.x, 0.0, totalPert.y, 0.0)).xyz;
           normal = normalize(normal + viewPerturb);
@@ -272,9 +280,9 @@ function createDesertTerrain(sunDir) {
           float totalDuneShadow = clamp(slipMask * duneMask, 0.0, 1.0);
 
           float shadowGrad = clamp(ndl * 1.9 + 0.50, 0.0, 1.0);
-          vec3 duneShadowCol = diffuseColor.rgb * mix(vec3(0.27, 0.20, 0.22), vec3(0.48, 0.37, 0.36), shadowGrad);
-          reflectedLight.directDiffuse *= mix(1.0, 0.08, totalDuneShadow);
-          reflectedLight.indirectDiffuse = mix(reflectedLight.indirectDiffuse, duneShadowCol, totalDuneShadow * 0.86);
+          vec3 duneShadowCol = diffuseColor.rgb * mix(vec3(0.20, 0.14, 0.15), vec3(0.38, 0.27, 0.26), shadowGrad);
+          reflectedLight.directDiffuse *= mix(1.0, 0.05, totalDuneShadow);
+          reflectedLight.indirectDiffuse = mix(reflectedLight.indirectDiffuse, duneShadowCol, totalDuneShadow * 0.90);
 
           float crestSun = smoothstep(0.35, 0.82, ndl) * duneMask;
           reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.20, 0.14, 0.06) * crestSun;
@@ -292,7 +300,7 @@ function createDesertTerrain(sunDir) {
           float dampBand = pow(1.0 - smoothstep(-0.03, 0.16, wetY), 1.50) * smoothstep(-0.40, -0.02, vTerrainWorldPos.y) * pondProx;
           vec3 vDir = normalize(cameraPosition - vTerrainWorldPos);
           float wetFresnel = 0.05 + 0.48 * pow(1.0 - clamp(dot(vec3(0.0, 1.0, 0.0), vDir), 0.0, 1.0), 3.2);
-          reflectedLight.directDiffuse *= (1.0 - dampBand * 0.36);
+          reflectedLight.directDiffuse *= (1.0 - dampBand * 0.46);
           reflectedLight.indirectDiffuse = mix(
             reflectedLight.indirectDiffuse * (1.0 - dampBand * 0.16),
             vec3(0.24, 0.30, 0.34),
@@ -310,7 +318,7 @@ function createDesertTerrain(sunDir) {
           float frondStreak = 0.5 + 0.5 * sin(vTerrainWorldPos.x * 2.4 - vTerrainWorldPos.z * 1.65 + n1 * 2.8);
           float bankEncroach = smoothstep(0.15, 3.8, abs(vTerrainWorldPos.x)) * 0.72 + 0.46 * smoothstep(12.6, 15.6, vTerrainWorldPos.z);
           float fgShadow = smoothstep(0.32, 0.66, (n1 * 0.40 + n2 * 0.22 + frondStreak * 0.38)) * bankEncroach * (fgMask * 0.84 + rightBeach * 0.42);
-          reflectedLight.directDiffuse *= (1.0 - fgShadow * 0.76);
+          reflectedLight.directDiffuse *= (1.0 - fgShadow * 0.34);
           reflectedLight.indirectDiffuse *= (1.0 - fgShadow * 0.30);
 
           float bankUnder = smoothstep(5.4, 7.6, abs(vTerrainWorldPos.x)) * smoothstep(-10.5, -5.0, vTerrainWorldPos.z) * (1.0 - smoothstep(7.5, 11.0, vTerrainWorldPos.z));
@@ -323,7 +331,7 @@ function createDesertTerrain(sunDir) {
       .replace('#include <fog_fragment>', /* glsl */ `
         #include <fog_fragment>
         float dist = length(cameraPosition - vTerrainWorldPos);
-        float aerial = smoothstep(72.0, 165.0, dist) * 0.07;
+        float aerial = smoothstep(95.0, 220.0, dist) * 0.04;
         gl_FragColor.rgb = mix(gl_FragColor.rgb, uHazeColor, aerial);
       `);
   };
@@ -494,11 +502,10 @@ function createOasisWater(sunDir) {
       vec3 wetSandTone = mix(vec3(0.66, 0.55, 0.41), vec3(0.84, 0.74, 0.56), smoothstep(0.02, 0.36, depth));
       vec3 submergedSand = mix(wetSandTone, scanBed * vec3(1.06, 0.96, 0.78), 0.24) + vec3(bedRip * 0.16);
 
-      float cEps = 0.095;
-      vec3 Nx = getWaterNormal(vWorldPos.xz + vec2(cEps, 0.0), uTime);
-      vec3 Nz = getWaterNormal(vWorldPos.xz + vec2(0.0, cEps), uTime);
-      float convR = -((Nx.x - N.x) + (Nz.z - N.z)) / cEps;
-      float convB = -((Nx.x - N.x) * 0.92 + (Nz.z - N.z) * 1.08 + (Nx.z - Nz.x) * 0.25) / cEps;
+      vec2 dNdx = dFdx(N.xz) / max(abs(dFdx(vWorldPos.x)), 0.035);
+      vec2 dNdz = dFdy(N.xz) / max(abs(dFdy(vWorldPos.z)), 0.035);
+      float convR = clamp(-(dNdx.x + dNdz.y), -3.5, 3.5);
+      float convB = clamp(-(dNdx.x * 0.92 + dNdz.y * 1.08 + (dNdx.y - dNdz.x) * 0.22), -3.5, 3.5);
       float focusR = pow(clamp(convR * 0.38 + 0.48, 0.0, 1.35), 2.4);
       float focusG = pow(clamp((convR * 0.5 + convB * 0.5) * 0.38 + 0.48, 0.0, 1.35), 2.4);
       float focusB = pow(clamp(convB * 0.38 + 0.48, 0.0, 1.35), 2.4);
@@ -558,7 +565,7 @@ function createOasisWater(sunDir) {
       color += vec3(0.36, 0.40, 0.38) * lipLine * 0.44;
 
       float organicDepth = max(0.0, waveDepth);
-      float alpha = smoothstep(0.0, 0.12, organicDepth);
+      float alpha = smoothstep(0.0, 0.048, organicDepth);
       vec3 linearWater = pow(max(color, vec3(0.0)), vec3(2.15)) * 1.15;
       fragColor = vec4(linearWater, alpha);
     }
@@ -685,6 +692,7 @@ function createOasisWater(sunDir) {
   const lookDir = new THREE.Vector3();
   const targetPt = new THREE.Vector3();
   let reflFrame = 0;
+  let reflectExclude = null;
 
   mesh.update = (renderer, scene, camera, dt) => {
     material.uniforms.uTime.value += dt;
@@ -700,15 +708,17 @@ function createOasisWater(sunDir) {
     reflectCam.updateMatrixWorld();
 
     mesh.visible = false;
+    if (reflectExclude) reflectExclude.visible = false;
     const prevTarget = renderer.getRenderTarget();
     renderer.setRenderTarget(reflectTarget);
     renderer.clear();
     renderer.render(scene, reflectCam);
     renderer.setRenderTarget(prevTarget);
+    if (reflectExclude) reflectExclude.visible = true;
     mesh.visible = true;
   };
 
-  return { mesh, material, reflectTarget, spawnSpray };
+  return { mesh, material, reflectTarget, spawnSpray, setReflectExclude: (obj) => { reflectExclude = obj; } };
 }
 
 export { createSkyDome, createDesertTerrain, createOasisWater };
