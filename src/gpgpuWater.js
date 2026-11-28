@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 // =========================================================================
-// GPGPU PING-PONG WAVE SOLVER & PROJECTED-AREA CAUSTICS GENERATOR
+// GPGPU PING-PONG 2D WAVE SOLVER
 // Ported from shifatmasud/Water-Sim (HalfFloatType WebGL2 mobile-safe)
 // =========================================================================
 
@@ -68,85 +68,6 @@ const normalShaderFs = /* glsl */ `
     vec3 dy = vec3(0.0, texture2D(u_texture, v_uv + vec2(0.0, u_delta.y)).r - info.r, u_delta.y);
     info.ba = normalize(cross(dy, dx)).xz;
     gl_FragColor = info;
-  }
-`;
-
-const causticsVertexShader = /* glsl */ `
-  uniform sampler2D u_waterTexture;
-  uniform vec3 u_lightDir;
-  uniform float u_poolHeight;
-
-  varying vec3 v_oldPos;
-  varying vec3 v_newPos;
-
-  vec3 projectRay(vec3 origin, vec3 ray) {
-    float denom = min(-0.12, ray.y);
-    float t = (-origin.y - u_poolHeight) / denom;
-    return origin + ray * t;
-  }
-
-  void main() {
-    vec4 info = texture2D(u_waterTexture, uv);
-    // Clamp normal slope gently so steep wake trails focus cleanly without polygon fold-over
-    vec2 nSlope = clamp(info.ba * 0.58, vec2(-0.62), vec2(0.62));
-    float ba2 = min(0.85, dot(nSlope, nSlope));
-    vec3 normal = normalize(vec3(nSlope.x, sqrt(1.0 - ba2), nSlope.y));
-
-    vec3 L = normalize(u_lightDir);
-    vec3 refractedLight = refract(-L, vec3(0.0, 1.0, 0.0), 1.0 / 1.333);
-    vec3 refractedRay   = refract(-L, normal, 1.0 / 1.333);
-
-    vec3 origin = vec3(position.x, 0.0, -position.y);
-    v_oldPos = projectRay(origin, refractedLight);
-    origin.y += clamp(info.r, -0.35, 0.35) * 0.35;
-    v_newPos = projectRay(origin, refractedRay);
-
-    // Keep refracted projection centered 1:1 with simulation UV (fix Y flip & light-angle shift)
-    vec2 flatShift = v_oldPos.xz - origin.xz;
-    vec2 centeredXZ = v_newPos.xz - flatShift;
-    gl_Position = vec4(centeredXZ.x, -centeredXZ.y, 0.0, 1.0);
-  }
-`;
-
-const causticsFragmentShader = /* glsl */ `
-  varying vec3 v_oldPos;
-  varying vec3 v_newPos;
-
-  void main() {
-    float oldArea = length(dFdx(v_oldPos)) * length(dFdy(v_oldPos));
-    float newArea = max(oldArea * 0.14, length(dFdx(v_newPos)) * length(dFdy(v_newPos)));
-    // Pure focused caustic energy above flat-water baseline, with smooth soft-knee compression
-    float ratio = oldArea / newArea;
-    float focus = max(0.0, ratio - 0.92);
-    float intensity = (focus / (1.0 + focus * 0.75)) * 0.55;
-    gl_FragColor = vec4(intensity, 0.0, 0.0, 1.0);
-  }
-`;
-
-const blurVertexShader = /* glsl */ `
-  varying vec2 v_uv;
-  void main() {
-    v_uv = uv;
-    gl_Position = vec4(position, 1.0);
-  }
-`;
-
-const blurFragmentShader = /* glsl */ `
-  uniform sampler2D u_texture;
-  uniform vec2 u_delta;
-  varying vec2 v_uv;
-
-  const float weights[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
-
-  void main() {
-    vec4 original = texture2D(u_texture, v_uv);
-    float blurred = original.r * weights[0];
-    for (int i = 1; i < 5; i++) {
-      vec2 offset = float(i) * u_delta;
-      blurred += texture2D(u_texture, v_uv + offset).r * weights[i];
-      blurred += texture2D(u_texture, v_uv - offset).r * weights[i];
-    }
-    gl_FragColor = vec4(blurred, original.gba);
   }
 `;
 
@@ -251,95 +172,5 @@ export class GPGPUWater {
     this.dropMat.dispose();
     this.updateMat.dispose();
     this.normalMat.dispose();
-  }
-}
-
-export class CausticsGenerator {
-  constructor(size = 256) {
-    this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    this.scene = new THREE.Scene();
-
-    const rtOpts = {
-      type: THREE.HalfFloatType,
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      wrapS: THREE.ClampToEdgeWrapping,
-      wrapT: THREE.ClampToEdgeWrapping,
-      depthBuffer: false,
-      stencilBuffer: false,
-    };
-    this.target = new THREE.WebGLRenderTarget(size, size, rtOpts);
-    this.blurTarget = new THREE.WebGLRenderTarget(size, size, rtOpts);
-
-    const gridGeo = new THREE.PlaneGeometry(2, 2, 64, 64);
-    this.material = new THREE.ShaderMaterial({
-      uniforms: {
-        u_waterTexture: { value: null },
-        u_lightDir: { value: new THREE.Vector3(-0.6, 0.72, 0.35).normalize() },
-        u_poolHeight: { value: 0.95 },
-      },
-      vertexShader: causticsVertexShader,
-      fragmentShader: causticsFragmentShader,
-      depthTest: false,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      transparent: true,
-    });
-    this.mesh = new THREE.Mesh(gridGeo, this.material);
-    this.scene.add(this.mesh);
-
-    this.blurMaterial = new THREE.ShaderMaterial({
-      uniforms: {
-        u_texture: { value: null },
-        u_delta: { value: new THREE.Vector2() },
-      },
-      vertexShader: blurVertexShader,
-      fragmentShader: blurFragmentShader,
-      depthTest: false,
-      depthWrite: false,
-    });
-    this.blurScene = new THREE.Scene();
-    this.blurPlane = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.blurMaterial);
-    this.blurScene.add(this.blurPlane);
-  }
-
-  update(renderer, waterTexture, lightDir) {
-    const prevTarget = renderer.getRenderTarget();
-    const prevTone = renderer.toneMapping;
-    renderer.toneMapping = THREE.NoToneMapping;
-
-    // 1. Project refracted triangles onto lagoon floor to compute Jacobian caustics
-    this.material.uniforms.u_waterTexture.value = waterTexture;
-    // Keep steep enough Y angle so refracted caustics stay inside the basin at golden hour
-    this.material.uniforms.u_lightDir.value.set(lightDir.x * 0.45, Math.max(0.68, lightDir.y + 0.42), lightDir.z * 0.45).normalize();
-    renderer.setRenderTarget(this.target);
-    renderer.setClearColor(0x000000, 1.0);
-    renderer.clear();
-    renderer.render(this.scene, this.camera);
-
-    // 2. Two-pass separable 5-tap Gaussian blur
-    this.blurMaterial.uniforms.u_texture.value = this.target.texture;
-    this.blurMaterial.uniforms.u_delta.value.set(1.0 / this.target.width, 0.0);
-    renderer.setRenderTarget(this.blurTarget);
-    renderer.render(this.blurScene, this.camera);
-
-    this.blurMaterial.uniforms.u_texture.value = this.blurTarget.texture;
-    this.blurMaterial.uniforms.u_delta.value.set(0.0, 1.0 / this.target.height);
-    renderer.setRenderTarget(this.target);
-    renderer.render(this.blurScene, this.camera);
-
-    renderer.setRenderTarget(prevTarget);
-    renderer.toneMapping = prevTone;
-  }
-
-  getTexture() { return this.target.texture; }
-
-  dispose() {
-    this.target.dispose();
-    this.blurTarget.dispose();
-    this.mesh.geometry.dispose();
-    this.material.dispose();
-    this.blurPlane.geometry.dispose();
-    this.blurMaterial.dispose();
   }
 }

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { WATER_LEVEL, SUN_DIRECTION, clamp, smoothstep, REAL_SCANS, REAL_DEM_TEX, getTerrainHeight, getBasinSignedDistance } from './assets.js';
-import { GPGPUWater, CausticsGenerator } from './gpgpuWater.js';
+import { GPGPUWater } from './gpgpuWater.js';
 
 function createSkyDome(sunDir) {
   const vertexShader = /* glsl */ `
@@ -357,7 +357,6 @@ function createOasisWater(sunDir, renderer) {
   geometry.setAttribute('aDepth', new THREE.BufferAttribute(depths, 1));
 
   const gpgpu = renderer ? new GPGPUWater(renderer, 128) : null;
-  const causticsGen = renderer ? new CausticsGenerator(256) : null;
 
   const reflectTarget = new THREE.WebGLRenderTarget(384, 216, {
     minFilter: THREE.LinearFilter,
@@ -393,7 +392,6 @@ function createOasisWater(sunDir, renderer) {
   const fragmentShader = /* glsl */ `
     precision highp float;
     uniform sampler2D uWaterSim;
-    uniform sampler2D uCausticsMap;
     uniform sampler2D uReflectionMap;
     uniform sampler2D uSandDiff;
     uniform sampler2D uDuneRippleNor;
@@ -436,24 +434,17 @@ function createOasisWater(sunDir, renderer) {
       // Sample GPGPU ping-pong height & packed normals (.ba) + subtle ambient breeze ripples
       vec4 sim = texture(uWaterSim, vSimUv);
       vec3 ambN = getAmbientNormal(vWorldPos.xz, uTime);
-      vec3 N = normalize(vec3(ambN.x + sim.b * 0.85, 1.0, ambN.z + sim.a * 0.85));
+      vec2 simN = clamp(sim.ba * 0.58, vec2(-0.48), vec2(0.48));
+      vec3 N = normalize(vec3(ambN.x + simN.x, 1.0, ambN.z + simN.y));
       vec3 V = normalize(cameraPosition - vWorldPos);
       vec3 L = normalize(uSunDir);
 
-      // Refracted sand bed + Water-Sim projected-area Gaussian caustics with chromatic dispersion
+      // Refracted sand bed
       vec2 refrXZ = vWorldPos.xz + N.xz * depth * 0.38;
       vec3 scanBed = texture(uSandDiff, refrXZ * 0.45).rgb;
       float bedRip = (texture(uDuneRippleNor, refrXZ * 0.22).x - 0.5) * 0.12;
       vec3 wetSandTone = mix(vec3(0.66, 0.55, 0.41), vec3(0.84, 0.74, 0.56), smoothstep(0.02, 0.36, depth));
       vec3 submergedSand = mix(wetSandTone, scanBed * vec3(1.06, 0.96, 0.78), 0.24) + vec3(bedRip * 0.14);
-
-      vec2 causUv = clamp(vSimUv, vec2(0.01), vec2(0.99));
-      float cR = texture(uCausticsMap, causUv + vec2(0.0016, 0.0008)).r;
-      float cG = texture(uCausticsMap, causUv).r;
-      float cB = texture(uCausticsMap, causUv - vec2(0.0016, 0.0008)).r;
-      float causEnv = smoothstep(0.06, 0.28, depth) * smoothstep(1.85, 0.25, depth);
-      vec3 caustics = vec3(cR * 1.05, cG * 0.96, cB * 0.76) * causEnv * 0.85;
-      submergedSand += caustics;
 
       // 1:1 Reference lagoon depth & color integration
       float backLeftBay = smoothstep(3.2, -7.8, vWorldPos.x) * smoothstep(5.5, -5.2, vWorldPos.z);
@@ -486,11 +477,9 @@ function createOasisWater(sunDir, renderer) {
       float spec = pow(max(dot(N, H), 0.0), 96.0);
       color += vec3(1.0, 0.86, 0.68) * spec * 0.55;
 
-      // GPGPU wave crest micro-foam & shimmer
-      float simSlope = length(sim.ba);
-      float crestFoam = smoothstep(0.62, 0.95, simSlope) * smoothstep(0.06, 0.24, depth);
-      float foamLace = smoothstep(0.45, 0.82, noise(vWorldPos.xz * 14.0 + vec2(uTime * 0.6, -uTime * 0.4)));
-      color = mix(color, vec3(0.92, 0.96, 0.95), crestFoam * (0.14 + foamLace * 0.22));
+      // Subtle specular glint along wake crests (no caustics or blotchy foam)
+      float simSlope = length(simN);
+      color += vec3(0.95, 0.92, 0.86) * smoothstep(0.28, 0.58, simSlope) * smoothstep(0.06, 0.24, depth) * 0.10;
 
       // Delicate wavy translucent lapping ripple on sunlit foreground & right sandy cove
       float frontRightMask = clamp(smoothstep(2.8, 7.6, vWorldPos.z) * 0.85 + smoothstep(4.5, 8.8, vWorldPos.x) * 0.75, 0.0, 1.0);
@@ -519,7 +508,6 @@ function createOasisWater(sunDir, renderer) {
     fragmentShader,
     uniforms: {
       uWaterSim: { value: gpgpu ? gpgpu.getTexture() : null },
-      uCausticsMap: { value: causticsGen ? causticsGen.getTexture() : null },
       uReflectionMap: { value: reflectTarget.texture },
       uSandDiff: { value: REAL_SCANS.sandDiff },
       uDuneRippleNor: { value: REAL_SCANS.duneRippleNor },
@@ -654,13 +642,12 @@ function createOasisWater(sunDir, renderer) {
     }
   }
 
-  // Seed 2 gentle initial ambient ripples so caustics shimmer immediately on boot
+  // Seed 2 gentle initial ambient ripples on boot
   if (gpgpu) {
     addDropWorld(-1.8, 1.2, 0.045, -0.028);
     addDropWorld(2.2, 3.0, 0.040, -0.022);
     for (let s = 0; s < 6; s++) gpgpu.step();
     gpgpu.updateNormals();
-    if (causticsGen) causticsGen.update(renderer, gpgpu.getTexture(), sunDir);
   }
 
   const lookDir = new THREE.Vector3();
@@ -672,15 +659,11 @@ function createOasisWater(sunDir, renderer) {
     material.uniforms.uTime.value += dt;
     updateSpray(dt);
 
-    // Advance GPGPU ping-pong wave equation + normals + projected caustics
+    // Advance GPGPU ping-pong wave equation + normals
     if (gpgpu) {
       gpgpu.step();
       gpgpu.updateNormals();
       material.uniforms.uWaterSim.value = gpgpu.getTexture();
-      if (causticsGen) {
-        causticsGen.update(rend, gpgpu.getTexture(), material.uniforms.uSunDir.value);
-        material.uniforms.uCausticsMap.value = causticsGen.getTexture();
-      }
     }
 
     if ((reflFrame++ & 1) !== 0) return;
@@ -712,7 +695,7 @@ function createOasisWater(sunDir, renderer) {
     addDropWorld,
     addWakeWorld,
     setReflectExclude: (obj) => { reflectExclude = obj; },
-    dispose: () => { if (gpgpu) gpgpu.dispose(); if (causticsGen) causticsGen.dispose(); reflectTarget.dispose(); },
+    dispose: () => { if (gpgpu) gpgpu.dispose(); reflectTarget.dispose(); },
   };
 }
 
