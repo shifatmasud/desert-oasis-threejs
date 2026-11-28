@@ -276,18 +276,18 @@ function createOasisFoliage(realGeos, renderer) {
     calaC.push(new THREE.Color('#92b45c'));
   }
 
-  const leftArc  = Array.from({ length: 16 }, (_, i) => Math.PI * 0.58 + (i / 15) * Math.PI * 0.76);
-  const rightArc = Array.from({ length: 16 }, (_, i) => -Math.PI * 0.34 + (i / 15) * Math.PI * 0.76);
+  const leftArc  = Array.from({ length: 24 }, (_, i) => Math.PI * 0.56 + (i / 23) * Math.PI * 0.80);
+  const rightArc = Array.from({ length: 24 }, (_, i) => -Math.PI * 0.36 + (i / 23) * Math.PI * 0.80);
   for (const list of [leftArc, rightArc]) {
     list.forEach((ang, ai) => {
-      for (const rMul of (ai % 2 === 0 ? [1.04, 1.20] : [1.08])) {
-        const x = Math.cos(ang) * 11.0 * rMul + (rng() - 0.5) * 0.75;
-        const z = Math.sin(ang) * 8.8 * rMul + 2.0 + (rng() - 0.5) * 0.75;
-        if (Math.abs(x) < 3.9 && z < -4.5) continue;
-        if (Math.abs(x) < 4.0 && z > 9.8) continue;
-        if (x > 6.2 && x < 12.6 && z > 0.6 && z < 7.6) continue;
-        if (getBasinSignedDistance(x, z) < 0.18) continue;
-        placeGardenCluster(x, z, 1.02 + rng() * 0.32, false);
+      for (const rMul of (ai % 2 === 0 ? [0.96, 1.14] : [1.02])) {
+        const x = Math.cos(ang) * 10.6 * rMul + (rng() - 0.5) * 0.65;
+        const z = Math.sin(ang) * 8.5 * rMul + 2.0 + (rng() - 0.5) * 0.65;
+        if (Math.abs(x) < 3.6 && z < -4.8) continue;
+        if (Math.abs(x) < 3.8 && z > 9.5) continue;
+        if (x > 6.4 && x < 12.2 && z > 1.0 && z < 6.8) continue;
+        if (getBasinSignedDistance(x, z) < 0.05) continue;
+        placeGardenCluster(x, z, 1.08 + rng() * 0.34, false);
       }
     });
   }

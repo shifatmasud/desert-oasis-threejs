@@ -232,6 +232,9 @@ export function createOctahedralImpostorMesh(atlas, transforms, colors, sunDir, 
     uniform float uGridSize;
 
     out vec2 vQuadUv;
+    out vec2 vUv0;
+    out vec2 vUv1;
+    out vec2 vUv2;
     out vec3 vInstColor;
     out vec3 vWorldPos;
     out float vInstYaw;
@@ -248,11 +251,27 @@ export function createOctahedralImpostorMesh(atlas, transforms, colors, sunDir, 
       return clamp(oct * 0.5 + 0.5, 0.0, 1.0);
     }
 
+    vec3 hemiOctaToDir(vec2 ij, float cells) {
+      vec2 e = (ij / cells) * 2.0 - 1.0;
+      vec2 q = vec2(e.x + e.y, e.x - e.y) * 0.5;
+      float y = max(0.02, 1.0 - abs(q.x) - abs(q.y));
+      return normalize(vec3(q.x, y, q.y));
+    }
+
+    // Shaderbits virtual frame projection: slide P along view dir d onto frame k's plane
+    vec2 projectFrameUV(vec3 P, vec3 d, vec3 fk) {
+      vec3 upHint = abs(fk.y) > 0.995 ? vec3(0.0, 0.0, -1.0) : vec3(0.0, 1.0, 0.0);
+      vec3 rk = normalize(cross(upHint, fk));
+      vec3 uk = cross(fk, rk);
+      float t = dot(P, fk) / max(dot(d, fk), 0.05);
+      vec3 Pk = P - d * t;
+      return vec2(dot(Pk, rk), dot(Pk, uk)) * 0.5 + 0.5;
+    }
+
     void main() {
       vec3 center = aInstPosScale.xyz;
       float rad = aInstPosScale.w;
 
-      // Camera-facing spherical billboard basis aligned to world up
       vec3 toCam = normalize(cameraPosition - center);
       vec3 upHint = abs(toCam.y) > 0.99 ? vec3(0.0, 0.0, -1.0) : vec3(0.0, 1.0, 0.0);
       vec3 right = normalize(cross(upHint, toCam));
@@ -264,17 +283,18 @@ export function createOctahedralImpostorMesh(atlas, transforms, colors, sunDir, 
       vInstColor = aInstColor;
       vInstYaw = aInstYaw;
 
-      // Rotate view direction into instance local space (inverse Y rotation)
       float cy = cos(-aInstYaw), sy = sin(-aInstYaw);
-      vec3 localV = vec3(toCam.x * cy + toCam.z * sy, toCam.y, -toCam.x * sy + toCam.z * cy);
+      vec3 localV = normalize(vec3(toCam.x * cy + toCam.z * sy, toCam.y, -toCam.x * sy + toCam.z * cy));
+      vec3 localR = vec3(right.x * cy + right.z * sy, right.y, -right.x * sy + right.z * cy);
+      vec3 localU = vec3(up.x * cy + up.z * sy, up.y, -up.x * sy + up.z * cy);
+      vec3 localP = localR * position.x + localU * position.y;
 
-      vec2 octUv = dirToHemiOcta(normalize(localV));
+      vec2 octUv = dirToHemiOcta(localV);
       float cells = uGridSize - 1.0;
       vec2 gridPos = octUv * cells;
       vec2 baseCell = min(floor(gridPos), vec2(cells - 1.0));
       vec2 f = clamp(gridPos - baseCell, 0.0, 1.0);
 
-      // Barycentric 3-frame triangle interpolation for pop-free orbiting
       vec2 c0 = baseCell;
       vec2 c1 = baseCell + vec2(1.0, 1.0);
       vec2 c2;
@@ -287,6 +307,9 @@ export function createOctahedralImpostorMesh(atlas, transforms, colors, sunDir, 
         w = vec3(1.0 - f.y, f.x, f.y - f.x);
       }
 
+      vUv0 = projectFrameUV(localP, localV, hemiOctaToDir(c0, cells));
+      vUv1 = projectFrameUV(localP, localV, hemiOctaToDir(c1, cells));
+      vUv2 = projectFrameUV(localP, localV, hemiOctaToDir(c2, cells));
       vCell0 = c0;
       vCell1 = c1;
       vCell2 = c2;
@@ -311,6 +334,9 @@ export function createOctahedralImpostorMesh(atlas, transforms, colors, sunDir, 
     uniform float uAlphaCutoff;
 
     in vec2 vQuadUv;
+    in vec2 vUv0;
+    in vec2 vUv1;
+    in vec2 vUv2;
     in vec3 vInstColor;
     in vec3 vWorldPos;
     in float vInstYaw;
@@ -322,29 +348,32 @@ export function createOctahedralImpostorMesh(atlas, transforms, colors, sunDir, 
 
     out vec4 fragColor;
 
+    float inUnit(vec2 q) {
+      return step(0.0, q.x) * step(q.x, 1.0) * step(0.0, q.y) * step(q.y, 1.0);
+    }
+
     void main() {
-      // Clamp inner UV slightly to avoid atlas cell bleed
-      vec2 localUv = clamp(vQuadUv, vec2(0.015), vec2(0.985));
-      vec2 uv0 = (vCell0 + localUv) * vGridFrac;
-      vec2 uv1 = (vCell1 + localUv) * vGridFrac;
-      vec2 uv2 = (vCell2 + localUv) * vGridFrac;
+      vec2 uv0 = (vCell0 + clamp(vUv0, vec2(0.004), vec2(0.996))) * vGridFrac;
+      vec2 uv1 = (vCell1 + clamp(vUv1, vec2(0.004), vec2(0.996))) * vGridFrac;
+      vec2 uv2 = (vCell2 + clamp(vUv2, vec2(0.004), vec2(0.996))) * vGridFrac;
 
       vec4 a0 = texture(tAlbedo, uv0);
       vec4 a1 = texture(tAlbedo, uv1);
       vec4 a2 = texture(tAlbedo, uv2);
 
-      float alpha = a0.a * vWeights.x + a1.a * vWeights.y + a2.a * vWeights.z;
+      float w0 = a0.a * inUnit(vUv0) * vWeights.x;
+      float w1 = a1.a * inUnit(vUv1) * vWeights.y;
+      float w2 = a2.a * inUnit(vUv2) * vWeights.z;
+      float alpha = w0 + w1 + w2;
       if (alpha < uAlphaCutoff) discard;
 
-      // Premultiplied-safe color blend so transparent neighbor pixels never darken edges
-      float wSum = max(0.001, a0.a * vWeights.x + a1.a * vWeights.y + a2.a * vWeights.z);
-      vec3 albedo = (a0.rgb * a0.a * vWeights.x + a1.rgb * a1.a * vWeights.y + a2.rgb * a2.a * vWeights.z) / wSum;
+      vec3 albedo = (a0.rgb * w0 + a1.rgb * w1 + a2.rgb * w2) / max(alpha, 0.0001);
       albedo *= vInstColor;
 
       vec3 n0 = texture(tNormal, uv0).xyz * 2.0 - 1.0;
       vec3 n1 = texture(tNormal, uv1).xyz * 2.0 - 1.0;
       vec3 n2 = texture(tNormal, uv2).xyz * 2.0 - 1.0;
-      vec3 localN = normalize(n0 * (a0.a * vWeights.x) + n1 * (a1.a * vWeights.y) + n2 * (a2.a * vWeights.z) + vec3(0.0, 0.001, 0.0));
+      vec3 localN = normalize(n0 * w0 + n1 * w1 + n2 * w2 + vec3(0.0, 0.001, 0.0));
 
       // Rotate local normal back to world space by instance yaw
       float cy = cos(vInstYaw), sy = sin(vInstYaw);

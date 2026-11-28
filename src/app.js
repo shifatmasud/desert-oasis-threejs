@@ -254,7 +254,7 @@ function OasisApp() {
       renderer.shadowMap.needsUpdate = true;
     });
 
-    const water = createOasisWater(SUN_DIRECTION);
+    const water = createOasisWater(SUN_DIRECTION, renderer);
 
     const moteCount = 240;
     const motePos = new Float32Array(moteCount * 3);
@@ -521,9 +521,7 @@ function OasisApp() {
     function triggerClickRipple(clientX, clientY) {
       const hit = intersectWater(clientX, clientY);
       if (!hit || hit.x === null) return;
-      const ripArr = water.material.uniforms.uRipples.value;
-      ripArr[rippleCursor].set(hit.x, hit.z, waterElapsed, 1.0);
-      rippleCursor = (rippleCursor + 1) % ripArr.length;
+      water.addDropWorld(hit.x, hit.z, 0.048, -0.22);
       water.spawnSpray(hit.x, hit.z, 72, 1.05);
       audioEngine.triggerWaterDrop(hit.nx, 0.9);
     }
@@ -543,13 +541,10 @@ function OasisApp() {
         if (lastHitX > 500) { lastHitX = hit.x; lastHitZ = hit.z; return; }
         const vx = hit.x - lastHitX, vz = hit.z - lastHitZ;
         const moveDist = Math.hypot(vx, vz);
-        if (nowMs - lastWakeMs > 22 && moveDist > 0.045) {
+        if (nowMs - lastWakeMs > 18 && moveDist > 0.04) {
+          const prevX = lastHitX, prevZ = lastHitZ;
           lastWakeMs = nowMs; lastHitX = hit.x; lastHitZ = hit.z;
-          const wakeArr = water.material.uniforms.uWakes.value;
-          const dirArr = water.material.uniforms.uWakeDir.value;
-          wakeArr[wakeCursor].set(hit.x, hit.z, waterElapsed, Math.min(1.0, (isTouch ? 0.85 : 0.62) + speed * 0.55));
-          dirArr[wakeCursor].set(vx / moveDist, vz / moveDist);
-          wakeCursor = (wakeCursor + 1) % wakeArr.length;
+          water.addWakeWorld(prevX, prevZ, hit.x, hit.z, isTouch ? -0.105 : -0.085);
           if (speed > 0.08) water.spawnSpray(hit.x, hit.z, 12, 0.52 + speed * 0.48, vx / moveDist, vz / moveDist);
         }
       } else {
@@ -639,7 +634,7 @@ function OasisApp() {
       window.removeEventListener('pointercancel', onPointerCancel);
       audioEngine.dispose();
       controls.dispose();
-      water.reflectTarget.dispose();
+      water.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) container.removeChild(renderer.domElement);
     };
