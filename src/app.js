@@ -456,8 +456,12 @@ function OasisApp() {
           col += (bloom * 0.25) * vec3(1.0, 0.86, 0.68) * uBloomWeight;
 
           col *= 1.0 - dot(vUv - 0.5, vUv - 0.5) * 0.24;
-          col *= 1.04;
-          col = (col * (2.45 * col + 0.035)) / (col * (2.38 * col + 0.58) + 0.14);
+          col *= 1.42;
+          // Stephen Hill ACES RRT+ODT fitted matrix (gokayfem/glsl-studies 02_dune_sea.glsl)
+          const mat3 acesM1 = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
+          const mat3 acesM2 = mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
+          vec3 av = acesM1 * col;
+          col = clamp(acesM2 * ((av * (av + 0.0245786) - 0.000090537) / (av * (0.983729 * av + 0.4329510) + 0.238081)), 0.0, 1.0);
           col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
           float luma = dot(col, vec3(0.299, 0.587, 0.114));
           vec3 shadowHarm    = vec3(0.24, 0.19, 0.20);
