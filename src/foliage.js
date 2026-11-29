@@ -1,13 +1,6 @@
 import * as THREE from 'three';
 import { SUN_DIRECTION, getTerrainHeight, getBasinSignedDistance, createRng } from './assets.js';
 
-// =========================================================================
-// 100% REAL 3D ART-DIRECTED OASIS UNDERSTORY BOTANY (ZERO CARDBOARDS!)
-// Every bush, fern, agave, hibiscus blossom, and violet lavender spike is
-// sculpted 3D instanced geometry with vertex-color shading, golden-hour
-// backlit SSS, warm sand bounce, and gentle breeze sway.
-// =========================================================================
-
 function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms) {
   mat.customProgramCacheKey = () => 'oasis-3d-bot-sss-v65';
   mat.onBeforeCompile = (shader) => {
@@ -53,7 +46,6 @@ function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms) {
         float backL = pow(clamp(dot(bV, -uSunDir), 0.0, 1.0), 2.1) * smoothstep(0.14, 0.92, wrapL);
         float rimL  = pow(1.0 - abs(dot(bN, bV)), 2.2) * smoothstep(0.24, 0.95, wrapL);
         float sandBounce = clamp(0.60 - bN.y * 0.40, 0.0, 1.0);
-        // Warm golden-hour desert sand bounce + sunlit translucent rim (lifts shadows naturally)
         totalEmissiveRadiance += diffuseColor.rgb * vec3(0.46, 0.36, 0.20) * (0.30 + sandBounce * 0.42) * hAO;
         totalEmissiveRadiance += uSssCol * diffuseColor.rgb * (backL * 1.25 + rimL * 0.62) * uSssAmt * hAO;
       `)
@@ -65,7 +57,6 @@ function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms) {
   };
 }
 
-// 1. Real 3D Broad-Leaf Tropical Oasis Shrub (18 V-folded arching 3D leaves in phyllotaxis dome)
 function build3DBroadLeafShrubGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(11207);
@@ -126,7 +117,6 @@ function build3DBroadLeafShrubGeo() {
   return geo;
 }
 
-// 2. Real 3D Compact Sword-Fern Bush (9 arching pinnate 3D fronds with continuous 3D rachis stems)
 function build3DCompactFernGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(22911);
@@ -149,7 +139,6 @@ function build3DCompactFernGeo() {
       const d = t * fLen;
       const archY = Math.sin(t * Math.PI * 0.76) * (0.34 + elev * 0.40) - Math.pow(t, 2.2) * 0.16;
       const rx = sY * d, ry = Math.max(0.05, archY), rz = cY * d;
-      // Continuous 3D rachis stem connecting every leaflet pair cleanly
       const sw = 0.014 * (1.0 - t * 0.55);
       const sv = positions.length / 3;
       positions.push(prevRx - cY * sw, prevRy, prevRz + sY * sw, prevRx + cY * sw, prevRy, prevRz - sY * sw, rx, ry, rz);
@@ -187,7 +176,6 @@ function build3DCompactFernGeo() {
   return geo;
 }
 
-// 3. Real 3D Sculpted 5-Petal Hibiscus / Oasis Flower Cluster (5 cupped 3D blooms + golden stamens)
 function build3DFlowerClusterGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(55103);
@@ -271,7 +259,6 @@ function build3DFlowerClusterGeo() {
   return geo;
 }
 
-// 4. Real 3D Arching Purple Lavender / Salvia Flower Spikes (3 curved stems + 3D whorled florets)
 function build3DVioletSpikeGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(77219);
@@ -340,7 +327,6 @@ function build3DVioletSpikeGeo() {
   return geo;
 }
 
-// 5. Real 3D Succulent Desert Agave Rosette (18 V-folded 3D blades)
 function build3DAgaveGeo(blades = 18) {
   const positions = [], colors = [], indices = [];
   const aRng = createRng(44921);
@@ -569,6 +555,8 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.castShadow = false;
     mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
     return mesh;
   }
 

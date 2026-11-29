@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { clamp, REAL_SCANS, getTerrainHeight, createRng } from './assets.js';
-import { bakeHemiOctahedralImpostor, createOctahedralImpostorMesh } from './impostor.js';
 
 function createPalmGrove(sunDir, renderer) {
   const group = new THREE.Group();
@@ -72,7 +71,6 @@ function createPalmGrove(sunDir, renderer) {
           float sss = (backScatter * 0.85 + rimFactor * smoothstep(0.35, 0.92, sunWrap) * 0.42) * (tipMask * 0.70 + edgeMask * 0.35) * uSssStrength;
           float crownAO = smoothstep(0.04, 0.40, vLeafUv.y);
           diffuseColor.rgb *= mix(0.68, 1.0, crownAO);
-          // Warm golden desert sand bounce from below + backlit chartreuse translucency + amber rim
           float sandBounce = clamp(0.55 - n.y * 0.45, 0.0, 1.0);
           totalEmissiveRadiance += diffuseColor.rgb * vec3(0.42, 0.34, 0.16) * (0.28 + sandBounce * 0.45) * crownAO;
           totalEmissiveRadiance += uSssColor * diffuseColor.rgb * (sss * 1.35 + rimFactor * 0.34) * crownAO;
@@ -308,67 +306,91 @@ function createPalmGrove(sunDir, renderer) {
 
   const frondGeo = createFrondGeo();
   const frondMatrices = [];
-  const impostorMatrices = [];
-  const impostorColors = [];
-  const impostorUniformsList = [];
   const dummy = new THREE.Object3D();
   const alignQuat = new THREE.Quaternion();
   const localQuat = new THREE.Quaternion();
   const euler = new THREE.Euler(0, 0, 0, 'YXZ');
   const GOLDEN_ANGLE = 2.39996323;
 
-  // Build 100% 3D hero foreground palms; collect mid/far palms for Hemi-Octahedral Impostors
+  // Static-batch ALL 10 trunks + 10 crown bulbs into 1 single BufferGeometry (20 draw calls -> 1 draw call!)
+  const mergedPos = [], mergedNorm = [], mergedUv = [], mergedIdx = [];
+  let vertOffset = 0;
+  function appendGeo(geo, mat4) {
+    const posAttr = geo.attributes.position;
+    const normAttr = geo.attributes.normal;
+    const uvAttr = geo.attributes.uv;
+    const v = new THREE.Vector3();
+    const n = new THREE.Vector3();
+    const nMat = mat4 ? new THREE.Matrix3().getNormalMatrix(mat4) : null;
+    for (let i = 0; i < posAttr.count; i++) {
+      v.fromBufferAttribute(posAttr, i);
+      n.fromBufferAttribute(normAttr, i);
+      if (mat4) { v.applyMatrix4(mat4); n.applyMatrix3(nMat).normalize(); }
+      mergedPos.push(v.x, v.y, v.z);
+      mergedNorm.push(n.x, n.y, n.z);
+      mergedUv.push(uvAttr ? uvAttr.getX(i) : 0, uvAttr ? uvAttr.getY(i) : 0);
+    }
+    const idx = geo.index;
+    if (idx) {
+      for (let i = 0; i < idx.count; i++) mergedIdx.push(idx.getX(i) + vertOffset);
+    } else {
+      for (let i = 0; i < posAttr.count; i++) mergedIdx.push(i + vertOffset);
+    }
+    vertOffset += posAttr.count;
+  }
+
+  const baseBulbGeo = new THREE.SphereGeometry(1.0, 8, 6);
+  baseBulbGeo.scale(1.0, 1.45, 1.0);
+  const bulbMat4 = new THREE.Matrix4();
+  const bulbPos = new THREE.Vector3();
+  const bulbScale = new THREE.Vector3();
+
   PALM_SPECS.forEach((spec, idx) => {
     const rng = createRng(4001 + idx * 977);
     const groundY = getTerrainHeight(spec.x, spec.z);
-    if (true) {
-      const { geo, topPoint, topTangent } = buildTrunkGeometry(spec, groundY);
-      const trunkMesh = new THREE.Mesh(geo, trunkMat);
-      trunkMesh.castShadow = true;
-      trunkMesh.receiveShadow = true;
-      group.add(trunkMesh);
+    const { geo, topPoint, topTangent } = buildTrunkGeometry(spec, groundY);
+    appendGeo(geo, null);
+    geo.dispose();
 
-      alignQuat.setFromUnitVectors(new THREE.Vector3(0, 1, 0), topTangent);
+    alignQuat.setFromUnitVectors(new THREE.Vector3(0, 1, 0), topTangent);
+    bulbPos.copy(topPoint).addScaledVector(topTangent, 0.08);
+    bulbScale.setScalar(spec.topR * 2.05);
+    bulbMat4.compose(bulbPos, alignQuat, bulbScale);
+    appendGeo(baseBulbGeo, bulbMat4);
 
-      const crownBulbGeo = new THREE.SphereGeometry(spec.topR * 2.05, 10, 8);
-      crownBulbGeo.scale(1.0, 1.45, 1.0);
-      const crownBulb = new THREE.Mesh(crownBulbGeo, trunkMat);
-      crownBulb.position.copy(topPoint).addScaledVector(topTangent, 0.08);
-      crownBulb.quaternion.copy(alignQuat);
-      group.add(crownBulb);
+    const totalF = spec.count;
+    const basePhase = rng() * Math.PI * 2;
+    for (let k = 0; k < totalF; k++) {
+      const frac = k / (totalF - 1);
+      const yaw = basePhase + k * GOLDEN_ANGLE + (rng() - 0.5) * 0.14;
+      const pitch = THREE.MathUtils.lerp(-0.98, 0.44, Math.pow(frac, 0.85)) + (rng() - 0.5) * 0.14;
+      const roll = (rng() - 0.5) * 0.36;
+      const yOff = THREE.MathUtils.lerp(0.38, -0.14, frac);
+      const stageScale = frac < 0.22 ? THREE.MathUtils.lerp(0.62, 0.92, frac / 0.22) : THREE.MathUtils.lerp(1.06, 0.94, (frac - 0.22) / 0.78);
 
-      const totalF = spec.count;
-      const basePhase = rng() * Math.PI * 2;
-      for (let k = 0; k < totalF; k++) {
-        const frac = k / (totalF - 1);
-        const yaw = basePhase + k * GOLDEN_ANGLE + (rng() - 0.5) * 0.14;
-        const pitch = THREE.MathUtils.lerp(-0.98, 0.44, Math.pow(frac, 0.85)) + (rng() - 0.5) * 0.14;
-        const roll = (rng() - 0.5) * 0.36;
-        const yOff = THREE.MathUtils.lerp(0.38, -0.14, frac);
-        const stageScale = frac < 0.22 ? THREE.MathUtils.lerp(0.62, 0.92, frac / 0.22) : THREE.MathUtils.lerp(1.06, 0.94, (frac - 0.22) / 0.78);
+      euler.set(pitch, yaw, roll);
+      localQuat.setFromEuler(euler);
 
-        euler.set(pitch, yaw, roll);
-        localQuat.setFromEuler(euler);
-
-        dummy.position.copy(topPoint).addScaledVector(topTangent, yOff);
-        dummy.quaternion.copy(alignQuat).multiply(localQuat);
-        dummy.scale.setScalar(spec.frondScale * stageScale * (0.90 + rng() * 0.22));
-        dummy.updateMatrix();
-        frondMatrices.push(dummy.matrix.clone());
-      }
-    } else {
-      // Mid/far palm rendered via 2-triangle Hemi-Octahedral Impostor
-      const sc = spec.h / 4.6;
-      const leanYaw = Math.atan2(spec.arcX, spec.arcZ);
-      dummy.position.set(spec.x, groundY, spec.z);
-      dummy.rotation.set(0, leanYaw, 0);
-      dummy.scale.setScalar(sc);
+      dummy.position.copy(topPoint).addScaledVector(topTangent, yOff);
+      dummy.quaternion.copy(alignQuat).multiply(localQuat);
+      dummy.scale.setScalar(spec.frondScale * stageScale * (0.90 + rng() * 0.22));
       dummy.updateMatrix();
-      impostorMatrices.push(dummy.matrix.clone());
-      const shade = 0.88 + rng() * 0.20;
-      impostorColors.push(new THREE.Color(shade, shade * 0.98, shade * 0.94));
+      frondMatrices.push(dummy.matrix.clone());
     }
   });
+  baseBulbGeo.dispose();
+
+  const mergedTrunkGeo = new THREE.BufferGeometry();
+  mergedTrunkGeo.setAttribute('position', new THREE.Float32BufferAttribute(mergedPos, 3));
+  mergedTrunkGeo.setAttribute('normal', new THREE.Float32BufferAttribute(mergedNorm, 3));
+  mergedTrunkGeo.setAttribute('uv', new THREE.Float32BufferAttribute(mergedUv, 2));
+  mergedTrunkGeo.setIndex(mergedIdx);
+  const mergedTrunks = new THREE.Mesh(mergedTrunkGeo, trunkMat);
+  mergedTrunks.castShadow = true;
+  mergedTrunks.receiveShadow = true;
+  mergedTrunks.matrixAutoUpdate = false;
+  mergedTrunks.updateMatrix();
+  group.add(mergedTrunks);
 
   if (frondMatrices.length > 0) {
     const frondInst = new THREE.InstancedMesh(frondGeo, frondMaterial, frondMatrices.length);
@@ -376,58 +398,11 @@ function createPalmGrove(sunDir, renderer) {
     frondInst.instanceMatrix.needsUpdate = true;
     frondInst.castShadow = true;
     frondInst.receiveShadow = true;
+    frondInst.matrixAutoUpdate = false;
+    frondInst.updateMatrix();
     group.add(frondInst);
   }
-
-  // Bake 1 representative 3D palm tree into a 6x6 (512x512) Hemi-Octahedral Impostor Atlas for all mid/far palms
-  if (renderer && impostorMatrices.length > 0) {
-    const protoGroup = new THREE.Group();
-    const protoSpec = { x: 0, z: 0, h: 4.6, arcX: 0.0, arcZ: 0.95, baseR: 0.23, topR: 0.11, frondScale: 0.70, count: 20 };
-    const { geo: pTrunkGeo, topPoint: pTop, topTangent: pTan } = buildTrunkGeometry(protoSpec, 0);
-    const bakeTrunkMat = new THREE.MeshLambertMaterial({ map: REAL_SCANS.barkDiff, color: new THREE.Color('#7a5034') });
-    const bakeFrondMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
-    protoGroup.add(new THREE.Mesh(pTrunkGeo, bakeTrunkMat));
-    const pBulbGeo = new THREE.SphereGeometry(protoSpec.topR * 2.05, 8, 6);
-    pBulbGeo.scale(1.0, 1.45, 1.0);
-    const pBulb = new THREE.Mesh(pBulbGeo, bakeTrunkMat);
-    pBulb.position.copy(pTop).addScaledVector(pTan, 0.08);
-    protoGroup.add(pBulb);
-
-    alignQuat.setFromUnitVectors(new THREE.Vector3(0, 1, 0), pTan);
-    const pRng = createRng(77123);
-    const pMats = [];
-    for (let k = 0; k < protoSpec.count; k++) {
-      const frac = k / (protoSpec.count - 1);
-      const yaw = k * GOLDEN_ANGLE + (pRng() - 0.5) * 0.14;
-      const pitch = THREE.MathUtils.lerp(-0.96, 0.42, Math.pow(frac, 0.85)) + (pRng() - 0.5) * 0.14;
-      const roll = (pRng() - 0.5) * 0.32;
-      const yOff = THREE.MathUtils.lerp(0.36, -0.14, frac);
-      const stageScale = frac < 0.22 ? THREE.MathUtils.lerp(0.62, 0.92, frac / 0.22) : THREE.MathUtils.lerp(1.06, 0.94, (frac - 0.22) / 0.78);
-      euler.set(pitch, yaw, roll);
-      localQuat.setFromEuler(euler);
-      dummy.position.copy(pTop).addScaledVector(pTan, yOff);
-      dummy.quaternion.copy(alignQuat).multiply(localQuat);
-      dummy.scale.setScalar(protoSpec.frondScale * stageScale);
-      dummy.updateMatrix();
-      pMats.push(dummy.matrix.clone());
-    }
-    const pFrondInst = new THREE.InstancedMesh(frondGeo, bakeFrondMat, pMats.length);
-    pMats.forEach((m, i) => pFrondInst.setMatrixAt(i, m));
-    pFrondInst.instanceMatrix.needsUpdate = true;
-    protoGroup.add(pFrondInst);
-
-    const palmAtlas = bakeHemiOctahedralImpostor(renderer, protoGroup, { gridSize: 6, atlasSize: 1024, padding: 1.06 });
-    const palmImpostors = createOctahedralImpostorMesh(palmAtlas, impostorMatrices, impostorColors, sunDir, {
-      sssColor: '#d8b03e',
-      sssStrength: 0.55,
-      alphaCutoff: 0.34,
-      castShadow: true,
-    });
-    group.add(palmImpostors);
-    impostorUniformsList.push(palmImpostors.userData.impostorUniforms);
-
-    pTrunkGeo.dispose(); pBulbGeo.dispose(); bakeTrunkMat.dispose(); bakeFrondMat.dispose();
-  }
+  const impostorUniformsList = [];
 
   return {
     group,

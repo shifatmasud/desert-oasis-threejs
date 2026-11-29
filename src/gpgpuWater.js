@@ -2,8 +2,7 @@ import * as THREE from 'three';
 
 // =========================================================================
 // UNIFIED 256x256 GPGPU 2D WAVE SOLVER & EXACT WATER-SIM CAUSTICS GENERATOR
-// Loop 7: Dispersive multi-ring tap impulse, feathered Kelvin capsule wake,
-// surface-tension soft-knee Sobel normals, and verbatim Water-Sim caustics.
+// Idle-aware sleep governor (0 GPU cost when calm, instant 60Hz wake on tap/drag)
 // =========================================================================
 
 const commonVertexShader = /* glsl */ `
@@ -14,13 +13,12 @@ const commonVertexShader = /* glsl */ `
   }
 `;
 
-// 1. Dispersive multi-crest tap impulse (creates 3-5 concentric capillary-gravity rings)
 const dropShaderFs = /* glsl */ `
   uniform sampler2D u_texture;
   uniform vec2 u_center;
   uniform vec2 u_worldSize;
-  uniform float u_radius;     // meters (e.g. 0.56)
-  uniform float u_strength;   // velocity impulse (e.g. -0.22)
+  uniform float u_radius;
+  uniform float u_strength;
   varying vec2 v_uv;
 
   void main() {
@@ -28,7 +26,6 @@ const dropShaderFs = /* glsl */ `
     float d = length((v_uv - u_center) * u_worldSize);
     float r = d / max(u_radius, 0.01);
     if (r < 2.8) {
-      // Zero-center outward-propagating wave packet (no stamped bullseye pearl at r=0)
       float env = exp(-0.52 * r * r);
       float rings = sin(r * 4.6) * env * smoothstep(0.0, 0.38, r);
       info.g += rings * u_strength;
@@ -40,14 +37,13 @@ const dropShaderFs = /* glsl */ `
   }
 `;
 
-// 2. Single-pass swept capsule SDF wake with feathered shoulder wavelets
 const wakeShaderFs = /* glsl */ `
   uniform sampler2D u_texture;
   uniform vec2 u_p0;
   uniform vec2 u_p1;
   uniform vec2 u_worldSize;
-  uniform float u_radius;     // meters (e.g. 0.25)
-  uniform float u_strength;   // velocity impulse (e.g. -0.122)
+  uniform float u_radius;
+  uniform float u_strength;
   varying vec2 v_uv;
 
   void main() {
@@ -62,7 +58,6 @@ const wakeShaderFs = /* glsl */ `
     float d = length(pa - ba * h);
     float r = d / max(u_radius, 0.01);
     if (r < 2.6) {
-      // Feathered Kelvin wake furrow: oblique divergent wavelet modulation breaks smooth gel look
       vec2 dir = ba / max(segLen, 1e-5);
       float along = dot(p, dir);
       float env = exp(-0.98 * r * r);
@@ -78,12 +73,11 @@ const wakeShaderFs = /* glsl */ `
   }
 `;
 
-// 3. Aspect-corrected 9-point isotropic 2D wave PDE with viscous smoothing & bank absorption
 const updateShaderFs = /* glsl */ `
   uniform sampler2D u_texture;
-  uniform vec2 u_delta;       // (1/256, 1/256)
-  uniform vec2 u_c2;          // (cx, cz) CFL-stable squared wave speeds
-  uniform float u_damping;    // 0.9905 per 60 Hz step
+  uniform vec2 u_delta;
+  uniform vec2 u_c2;
+  uniform float u_damping;
   varying vec2 v_uv;
 
   void main() {
@@ -108,13 +102,11 @@ const updateShaderFs = /* glsl */ `
 
     float lap = 0.84 * (u_c2.x * d2x + u_c2.y * d2z) + 0.16 * cAvg * diagLap;
 
-    // Subtle surface-tension viscosity rounds off 1-texel kinks so crests roll like liquid glass
     float avgN = (hL + hR + hD + hU) * 0.25;
     info.g += lap;
     info.g *= u_damping;
     info.r = mix(info.r + info.g, avgN, 0.002);
 
-    // Soft UV-edge + elliptical bank absorption (prevents box-wall ringing & shallow caustic blowup)
     float edge = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y));
     float boxAbsorb = smoothstep(0.0, 0.08, edge);
     vec2 centered = (v_uv - vec2(0.5, 0.584)) / vec2(0.35, 0.37);
@@ -127,12 +119,11 @@ const updateShaderFs = /* glsl */ `
   }
 `;
 
-// 4. Central-difference 3x3 Sobel normals with surface-tension soft-knee compression (+v = -Z)
 const normalShaderFs = /* glsl */ `
   uniform sampler2D u_texture;
-  uniform vec2 u_delta;        // (1/256, 1/256)
-  uniform vec2 u_cellSize;     // (26/256, 22/256) in meters
-  uniform float u_heightScale; // physical meters per unit info.r
+  uniform vec2 u_delta;
+  uniform vec2 u_cellSize;
+  uniform float u_heightScale;
   varying vec2 v_uv;
 
   void main() {
@@ -153,9 +144,8 @@ const normalShaderFs = /* glsl */ `
     float gv = (hUL + 2.0 * hU + hUR) - (hDL + 2.0 * hD + hDR);
 
     float dhdx =  gx * u_heightScale / (8.0 * u_cellSize.x);
-    float dhdz = -gv * u_heightScale / (8.0 * u_cellSize.y); // +v is -Z
+    float dhdz = -gv * u_heightScale / (8.0 * u_cellSize.y);
 
-    // Soft-knee slope limiter: keeps gentle ripples super crisp while preventing razor creases & caustic fold-over
     vec2 g = vec2(dhdx, dhdz);
     float gm = length(g);
     float maxSlope = 0.38;
@@ -178,31 +168,20 @@ const causticsVertexShader = /* glsl */ `
   varying vec3 v_oldPos;
   varying vec3 v_newPos;
 
-  // Projects a ray from a point on the water surface to the pool floor
   vec3 project(vec3 origin, vec3 ray) {
-    // Simplified intersection with a plane at y = -poolHeight
     float t = (-origin.y - u_poolHeight) / ray.y;
     return origin + ray * t;
   }
 
   void main() {
-    // Sample the water simulation texture to get height and normals
     vec4 info = texture2D(u_waterTexture, uv);
-
-    // Normals are packed into .ba channels
     vec3 normal = normalize(vec3(info.b, sqrt(max(0.0, 1.0 - dot(info.ba, info.ba))), info.a));
-
-    // Refract the light vector through the water surface
     vec3 refractedLight = refract(-u_lightDir, vec3(0.0, 1.0, 0.0), 1.0 / 1.333);
     vec3 refractedRay = refract(-u_lightDir, normal, 1.0 / 1.333);
-
-    // Calculate the position on the floor if the water were flat vs. wavy
-    vec3 origin = vec3(position.x, 0.0, -position.y); // Plane is rotated
+    vec3 origin = vec3(position.x, 0.0, -position.y);
     v_oldPos = project(origin, refractedLight);
-    origin.y += info.r; // Displace by wave height
+    origin.y += info.r;
     v_newPos = project(origin, refractedRay);
-
-    // Set gl_Position to project the distorted vertices onto the caustics map
     gl_Position = vec4(v_newPos.xz, 0.0, 1.0);
   }
 `;
@@ -212,12 +191,8 @@ const causticsFragmentShader = /* glsl */ `
   varying vec3 v_newPos;
 
   void main() {
-    // The change in area of the projected triangles gives the caustic intensity.
-    // Where the area shrinks, light is focused (bright); where it expands, light is dispersed (dark).
     float oldArea = length(dFdx(v_oldPos)) * length(dFdy(v_oldPos));
     float newArea = length(dFdx(v_newPos)) * length(dFdy(v_newPos));
-
-    // We store the caustic intensity in the red channel.
     gl_FragColor = vec4(oldArea / max(newArea, 1e-6) * 0.2, 1.0, 0.0, 1.0);
   }
 `;
@@ -240,13 +215,11 @@ const blurFragmentShader = /* glsl */ `
   void main() {
     vec4 original = texture2D(u_texture, v_uv);
     float blurredCaustic = original.r * weights[0];
-
     for (int i = 1; i < 5; i++) {
       vec2 offset = float(i) * u_delta;
       blurredCaustic += texture2D(u_texture, v_uv + offset).r * weights[i];
       blurredCaustic += texture2D(u_texture, v_uv - offset).r * weights[i];
     }
-
     gl_FragColor = vec4(blurredCaustic, original.gba);
   }
 `;
@@ -258,6 +231,7 @@ export class GPGPUWater {
     this.worldH = worldH;
     this.renderer = renderer;
     this._accum = 0;
+    this._energy = 1.0;
     this.scene = new THREE.Scene();
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
@@ -351,6 +325,7 @@ export class GPGPUWater {
   }
 
   addDrop(u, v, radiusMeters = 0.56, strength = -0.22) {
+    this._energy = Math.min(2.5, this._energy + 1.4);
     this.mesh.material = this.dropMat;
     this.dropMat.uniforms.u_center.value.set(u, v);
     this.dropMat.uniforms.u_radius.value = radiusMeters;
@@ -360,6 +335,7 @@ export class GPGPUWater {
   }
 
   addCapsuleWake(u0, v0, u1, v1, radiusMeters = 0.25, strength = -0.122) {
+    this._energy = Math.min(2.5, this._energy + 0.85);
     this.mesh.material = this.wakeMat;
     this.wakeMat.uniforms.u_p0.value.set(u0, v0);
     this.wakeMat.uniforms.u_p1.value.set(u1, v1);
@@ -382,6 +358,8 @@ export class GPGPUWater {
   }
 
   advance(dt) {
+    if (this._energy <= 0.002) return false;
+    this._energy = Math.max(0.0, this._energy - dt * 0.28);
     const FIXED_DT = 1.0 / 60.0;
     this._accum = Math.min(this._accum + dt, FIXED_DT * 3.0);
     let stepped = false;
@@ -408,7 +386,7 @@ export class GPGPUWater {
 }
 
 export class CausticsGenerator {
-  constructor(waterGeometry = new THREE.PlaneGeometry(2, 2, 128, 128), size = 512) {
+  constructor(waterGeometry = new THREE.PlaneGeometry(2, 2, 64, 64), size = 512) {
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     this.scene = new THREE.Scene();
     this.target = new THREE.WebGLRenderTarget(size, size, { type: THREE.HalfFloatType });
@@ -445,7 +423,6 @@ export class CausticsGenerator {
     const prevTone = renderer.toneMapping;
     renderer.toneMapping = THREE.NoToneMapping;
 
-    // 1. Generate caustics (exact Water-Sim projection)
     this.material.uniforms.u_waterTexture.value = waterTexture;
     this.material.uniforms.u_lightDir.value.copy(lightDir).normalize();
     renderer.setRenderTarget(this.target);
@@ -453,7 +430,6 @@ export class CausticsGenerator {
     renderer.clear();
     renderer.render(this.scene, this.camera);
 
-    // 2. Two-pass Gaussian blur
     this.blurMaterial.uniforms.u_texture.value = this.target.texture;
     this.blurMaterial.uniforms.u_delta.value.set(1.0 / this.target.width, 0.0);
     renderer.setRenderTarget(this.blurTarget);

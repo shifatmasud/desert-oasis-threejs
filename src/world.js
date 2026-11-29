@@ -15,10 +15,10 @@ function createSkyDome(sunDir) {
     precision highp float;
     uniform vec3 uSunDir;
     uniform float uTime;
+    uniform float uFastRefl;
     in vec3 vWorldDir;
     out vec4 fragColor;
 
-    // 3D Hash without Sine (David Hoskins) — banding-free across 360° spherical shell
     float hash31(vec3 p) {
       p = fract(p * 0.1031);
       p += dot(p, p.yzx + 33.33);
@@ -42,33 +42,34 @@ function createSkyDome(sunDir) {
       return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
     }
     float fbm3D(vec3 p) {
-      float v = 0.0, a = 0.52;
-      for (int i = 0; i < 4; i++) {
-        v += a * noise3D(p);
-        p = p * 2.04 + vec3(11.3, 7.1, 17.7);
-        a *= 0.48;
-      }
+      float v = 0.52 * noise3D(p);
+      p = p * 2.04 + vec3(11.3, 7.1, 17.7);
+      v += 0.26 * noise3D(p);
+      p = p * 2.04 + vec3(11.3, 7.1, 17.7);
+      v += 0.13 * noise3D(p);
       return v;
     }
-    // Dual-lobe Henyey-Greenstein volumetric phase function
+    float fbm3DLight(vec3 p) {
+      float v = 0.65 * noise3D(p);
+      p = p * 2.04 + vec3(11.3, 7.1, 17.7);
+      v += 0.35 * noise3D(p);
+      return v;
+    }
     float phaseHG(float mu, float g) {
       float d = 1.0 + g * g - 2.0 * g * clamp(mu, -1.0, 1.0);
       return (1.0 - g * g) / (12.5663706 * d * sqrt(d));
     }
     vec3 srgbToLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
 
-    // Ray-sphere intersection from planet surface (0, R_EARTH, 0) against concentric atmosphere shell R
     float raySphereTop(vec3 dir, float R_earth, float R_shell) {
       float b = R_earth * dir.y;
       float c = R_earth * R_earth - R_shell * R_shell;
       return -b + sqrt(max(0.0, b * b - c));
     }
 
-    // True 3D volumetric cumulus density across the entire 360° planetary cloud shell (h in [0..1])
     float sampleCloud3D(vec3 pos, float h) {
       vec3 wind = vec3(uTime * 0.055, 0.0, -uTime * 0.022);
       vec3 q = pos * 0.22 + wind;
-      // Macro 3D weather coverage wrapping all 360° around the entire sky dome
       float weather = 0.62 * noise3D(q * 0.34 + vec3(2.4, 0.0, -1.8))
                     + 0.38 * noise3D(q * 0.72 - vec3(4.1, 0.0, 3.2));
       float nDot = normalize(vec3(pos.x, 0.0, pos.z)).z;
@@ -76,12 +77,21 @@ function createSkyDome(sunDir) {
       float cov = clamp(weather + rightBankBoost - 0.41, 0.0, 1.0);
       if (cov <= 0.001) return 0.0;
 
-      // Vertical cumulus profile: crisp flat base, billowing mid-towers, soft wispy anvil tops
       float hGrad = smoothstep(0.0, 0.18, h) * smoothstep(1.0, 0.58, h);
       float shape = fbm3D(q * 1.15);
       float erode = noise3D(q * 3.10 + vec3(0.0, h * 2.2, 0.0));
       float d = cov * hGrad * 2.45 - (1.0 - shape) * 0.44 - erode * 0.18;
       return clamp(d * 1.85, 0.0, 1.0);
+    }
+    float sampleCloudLight3D(vec3 pos, float h) {
+      vec3 wind = vec3(uTime * 0.055, 0.0, -uTime * 0.022);
+      vec3 q = pos * 0.22 + wind;
+      float weather = 0.62 * noise3D(q * 0.34 + vec3(2.4, 0.0, -1.8))
+                    + 0.38 * noise3D(q * 0.72 - vec3(4.1, 0.0, 3.2));
+      float cov = clamp(weather - 0.38, 0.0, 1.0);
+      if (cov <= 0.001) return 0.0;
+      float hGrad = smoothstep(0.0, 0.18, h) * smoothstep(1.0, 0.58, h);
+      return clamp((cov * hGrad * 2.45 - (1.0 - fbm3DLight(q * 1.15)) * 0.46) * 1.85, 0.0, 1.0);
     }
 
     void main() {
@@ -90,7 +100,6 @@ function createSkyDome(sunDir) {
       float y = max(0.001, dir.y);
       float mu = dot(dir, sunD);
 
-      // Physical twilight-limb Rayleigh/Ozone golden-hour gradient across full 360° dome
       vec3 colHorizon  = srgbToLinear(vec3(0.955, 0.818, 0.715));
       vec3 colRose     = srgbToLinear(vec3(0.848, 0.705, 0.688));
       vec3 colLavender = srgbToLinear(vec3(0.738, 0.642, 0.678));
@@ -101,20 +110,17 @@ function createSkyDome(sunDir) {
       skyCol = mix(skyCol, colLavender, smoothstep(0.28, 0.72, elev));
       skyCol = mix(skyCol, colZenith, smoothstep(0.66, 1.0, elev));
 
-      // Mie forward-scattering golden solar aureole & 360° warm horizon belt
       float hgMie = phaseHG(mu, 0.68);
       float horizonBelt = exp(-y * 5.0);
       float sunAzim = smoothstep(-0.2, 0.95, mu);
       skyCol += srgbToLinear(vec3(1.0, 0.86, 0.62)) * (sunAzim * 0.48 + clamp(hgMie * 0.44, 0.0, 0.68)) * horizonBelt;
 
-      // TRUE 360° 3D VOLUMETRIC CLOUDS (covers entire upper hemisphere: front, back, left, right, zenith)
       if (dir.y > 0.012) {
         const float R_EARTH  = 420.0;
         const float R_BOT    = 423.2;
         const float R_TOP    = 426.6;
         const float R_CIRRUS = 432.0;
 
-        // 1. High-altitude 360° wispy golden desert cirrus shell
         float tCir = raySphereTop(dir, R_EARTH, R_CIRRUS);
         vec3 pCir = dir * tCir;
         vec3 qCir = pCir * vec3(0.045, 0.045, 0.085) + vec3(uTime * 0.008, 0.0, -uTime * 0.004);
@@ -124,14 +130,12 @@ function createSkyDome(sunDir) {
         vec3 cirShade = srgbToLinear(vec3(0.76, 0.60, 0.68));
         skyCol = mix(skyCol, mix(cirShade, cirLit, 0.58 + 0.42 * clamp(mu * 0.5 + 0.5, 0.0, 1.0)), cirMask * 0.55);
 
-        // 2. 3D Raymarched Volumetric Cumulus Shell (14 jittered primary steps + 3 sun-shadow steps)
         float tStart = raySphereTop(dir, R_EARTH, R_BOT);
         float tEnd   = raySphereTop(dir, R_EARTH, R_TOP);
         float marchLen = min(tEnd - tStart, 42.0);
-        const int STEPS = 14;
-        float dt = marchLen / float(STEPS);
+        int maxSteps = uFastRefl > 0.5 ? 5 : 10;
+        float dt = marchLen / float(maxSteps);
 
-        // Interleaved Gradient Noise jitter eliminates any volumetric slicing artifacts
         float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         float t = tStart + dt * ign;
 
@@ -143,37 +147,40 @@ function createSkyDome(sunDir) {
         vec3 accumLight = vec3(0.0);
         float transmittance = 1.0;
 
-        for (int i = 0; i < STEPS; i++) {
+        for (int i = 0; i < 10; i++) {
+          if (i >= maxSteps) break;
           vec3 p = vec3(0.0, R_EARTH, 0.0) + dir * t;
           float h = clamp((length(p) - R_BOT) / (R_TOP - R_BOT), 0.0, 1.0);
           float dens = sampleCloud3D(p - vec3(0.0, R_EARTH, 0.0), h);
 
           if (dens > 0.004) {
-            // 3-step 3D light march toward the golden-hour sun for genuine volumetric self-shadowing
             float lightOD = 0.0;
-            float lStep = 0.85;
-            for (int l = 1; l <= 3; l++) {
-              vec3 lp = p + sunD * (float(l) * lStep);
-              float lh = clamp((length(lp) - R_BOT) / (R_TOP - R_BOT), 0.0, 1.0);
-              if (lh < 1.0) {
-                lightOD += sampleCloud3D(lp - vec3(0.0, R_EARTH, 0.0), lh) * lStep;
+            if (uFastRefl < 0.5) {
+              float lStep = 1.05;
+              for (int l = 1; l <= 3; l++) {
+                vec3 lp = p + sunD * (float(l) * lStep);
+                float lh = clamp((length(lp) - R_BOT) / (R_TOP - R_BOT), 0.0, 1.0);
+                if (lh < 1.0) {
+                  lightOD += sampleCloudLight3D(lp - vec3(0.0, R_EARTH, 0.0), lh) * lStep;
+                }
               }
+            } else {
+              lightOD = dens * (1.0 - h) * 1.2;
             }
             float beer   = exp(-lightOD * 1.45);
             float powder = 1.0 - exp(-lightOD * 2.80);
             float direct = mix(beer, beer * powder * 2.1, 0.52);
 
             vec3 stepLight = sunCol * direct * (0.45 + phase) + mix(ambBot, ambTop, h);
-            float stepExt = dens * dt * 0.46;
+            float stepExt = dens * dt * 0.48;
             float stepTrans = exp(-stepExt);
             accumLight += transmittance * stepLight * (1.0 - stepTrans);
             transmittance *= stepTrans;
-            if (transmittance < 0.025) break;
+            if (transmittance < 0.03) break;
           }
           t += dt;
         }
 
-        // Aerial perspective fade near the distant 360° horizon
         float horizFade = smoothstep(0.012, 0.11, dir.y) * exp(-tStart * 0.011);
         vec3 finalCloud = mix(skyCol, accumLight + skyCol * transmittance, horizFade);
         skyCol = finalCloud;
@@ -187,7 +194,7 @@ function createSkyDome(sunDir) {
       glslVersion: THREE.GLSL3,
       vertexShader,
       fragmentShader,
-      uniforms: { uSunDir: { value: sunDir.clone() }, uTime: { value: 0.0 } },
+      uniforms: { uSunDir: { value: sunDir.clone() }, uTime: { value: 0.0 }, uFastRefl: { value: 0.0 } },
       side: THREE.BackSide,
       depthWrite: false,
       fog: false,
@@ -196,6 +203,8 @@ function createSkyDome(sunDir) {
   );
   mesh.frustumCulled = false;
   mesh.renderOrder = -1000;
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
   mesh.update = (dt) => { mesh.material.uniforms.uTime.value += dt; };
   return mesh;
 }
@@ -442,6 +451,8 @@ function createDesertTerrain(sunDir) {
   const mesh = new THREE.Mesh(geometry, material);
   mesh.receiveShadow = true;
   mesh.castShadow = false;
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
   return mesh;
 }
 
@@ -459,7 +470,7 @@ function createOasisWater(sunDir, renderer) {
   geometry.setAttribute('aDepth', new THREE.BufferAttribute(depths, 1));
 
   const gpgpu = renderer ? new GPGPUWater(renderer, 256, WATER_W, WATER_H) : null;
-  const causticsGen = renderer ? new CausticsGenerator(new THREE.PlaneGeometry(2, 2, 128, 128), 512) : null;
+  const causticsGen = renderer ? new CausticsGenerator(new THREE.PlaneGeometry(2, 2, 64, 64), 512) : null;
 
   const reflectTarget = new THREE.WebGLRenderTarget(384, 216, {
     minFilter: THREE.LinearFilter,
@@ -666,6 +677,8 @@ function createOasisWater(sunDir, renderer) {
 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.renderOrder = 2;
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
 
   const MAX_SPRAY = 900;
   const sprayPos = new Float32Array(MAX_SPRAY * 3);
@@ -796,7 +809,9 @@ function createOasisWater(sunDir, renderer) {
   const lookDir = new THREE.Vector3();
   const targetPt = new THREE.Vector3();
   let reflFrame = 0;
+  let causFrame = 0;
   let reflectExclude = null;
+  let skyReflUniform = null;
 
   mesh.update = (rend, scene, camera, dt) => {
     material.uniforms.uTime.value += dt;
@@ -805,7 +820,7 @@ function createOasisWater(sunDir, renderer) {
     if (gpgpu) {
       const stepped = gpgpu.advance(dt);
       material.uniforms.uWaterSim.value = gpgpu.getTexture();
-      if (stepped && causticsGen) {
+      if (stepped && causticsGen && ((causFrame++ & 1) === 0)) {
         const sd = material.uniforms.uSunDir.value;
         causLightVec.set(sd.x * 0.35, Math.max(0.78, sd.y + 0.52), sd.z * 0.35).normalize();
         causticsGen.update(rend, gpgpu.getTexture(), causLightVec);
@@ -825,11 +840,13 @@ function createOasisWater(sunDir, renderer) {
 
     mesh.visible = false;
     if (reflectExclude) reflectExclude.visible = false;
+    if (skyReflUniform) skyReflUniform.value = 1.0;
     const prevTarget = rend.getRenderTarget();
     rend.setRenderTarget(reflectTarget);
     rend.clear();
     rend.render(scene, reflectCam);
     rend.setRenderTarget(prevTarget);
+    if (skyReflUniform) skyReflUniform.value = 0.0;
     if (reflectExclude) reflectExclude.visible = true;
     mesh.visible = true;
   };
@@ -842,6 +859,7 @@ function createOasisWater(sunDir, renderer) {
     addDropWorld,
     addWakeWorld,
     setReflectExclude: (obj) => { reflectExclude = obj; },
+    setSkyReflUniform: (u) => { skyReflUniform = u; },
     dispose: () => { if (gpgpu) gpgpu.dispose(); if (causticsGen) causticsGen.dispose(); reflectTarget.dispose(); },
   };
 }

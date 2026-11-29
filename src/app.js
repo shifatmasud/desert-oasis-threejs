@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { motion, AnimatePresence } from 'framer-motion';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { WATER_LEVEL, SUN_DIRECTION, clamp, createRng, loadReal3DPlantGeometries } from './assets.js';
+import { WATER_LEVEL, SUN_DIRECTION, clamp, createRng } from './assets.js';
 import { createSkyDome, createDesertTerrain, createOasisWater } from './world.js';
 import { createPalmGrove } from './palms.js';
 import { createOasisFoliage } from './foliage.js';
@@ -249,6 +249,7 @@ function OasisApp() {
     const foliage = createOasisFoliage(null, renderer, palms.windUniforms);
     scene.add(foliage.group);
     water.setReflectExclude(foliage.group);
+    water.setSkyReflUniform(sky.material.uniforms.uFastRefl);
     renderer.shadowMap.needsUpdate = true;
 
     const moteCount = 240;
@@ -322,10 +323,19 @@ function OasisApp() {
       `,
     });
     const mistGeo = new THREE.PlaneGeometry(18, 3.6);
-    [{ x: -3.5, y: 1.0, z: -5.5, ry: 0.12 }, { x: 2.0, y: 1.2, z: -7.8, ry: -0.08 }, { x: -1.0, y: 0.75, z: -1.5, ry: 0.04 }].forEach((m) => {
-      const mesh = new THREE.Mesh(mistGeo, mistMat);
-      mesh.position.set(m.x, m.y, m.z); mesh.rotation.y = m.ry; scene.add(mesh);
+    const mistSpecs = [{ x: -3.5, y: 1.0, z: -5.5, ry: 0.12 }, { x: 2.0, y: 1.2, z: -7.8, ry: -0.08 }, { x: -1.0, y: 0.75, z: -1.5, ry: 0.04 }];
+    const mistInst = new THREE.InstancedMesh(mistGeo, mistMat, mistSpecs.length);
+    const mistDummy = new THREE.Object3D();
+    mistSpecs.forEach((m, i) => {
+      mistDummy.position.set(m.x, m.y, m.z);
+      mistDummy.rotation.set(0, m.ry, 0);
+      mistDummy.updateMatrix();
+      mistInst.setMatrixAt(i, mistDummy.matrix);
     });
+    mistInst.instanceMatrix.needsUpdate = true;
+    mistInst.matrixAutoUpdate = false;
+    mistInst.updateMatrix();
+    scene.add(mistInst);
 
     const rtW = Math.max(1, Math.round(width * curDpr)), rtH = Math.max(1, Math.round(height * curDpr));
     const postRT = new THREE.WebGLRenderTarget(rtW, rtH, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: THREE.HalfFloatType });
@@ -382,8 +392,8 @@ function OasisApp() {
             baseCol *= mix(vec3(0.76, 0.66, 0.72), vec3(1.0), ssao);
           }
 
-          if (centerDepth < 145.0) {
-            float farFade = smoothstep(145.0, 95.0, centerDepth);
+          if (centerDepth < 88.0) {
+            float farFade = smoothstep(88.0, 58.0, centerDepth);
             vec2 toSunUv = uSunScreenPos - vUv;
             vec2 sunRayDir = toSunUv / max(length(toSunUv), 0.001);
             float microMaxR = clamp(0.018 * (12.0 / max(centerDepth, 3.0)), 0.005, 0.024);
@@ -416,11 +426,11 @@ function OasisApp() {
           }
 
           vec2 sunPos = uSunScreenPos;
-          vec2 deltaUv = (vUv - sunPos) * (0.92 / 16.0);
+          vec2 deltaUv = (vUv - sunPos) * (0.92 / 10.0);
           vec2 sampleUv = vUv - deltaUv * (ign * 0.85);
           float illumDecay = 1.0;
           vec3 godrays = vec3(0.0);
-          for (int i = 0; i < 16; i++) {
+          for (int i = 0; i < 10; i++) {
             sampleUv -= deltaUv;
             vec2 clampedUv = clamp(sampleUv, vec2(0.002), vec2(0.998));
             vec3 s = texture(tDiffuse, clampedUv).rgb;
@@ -429,9 +439,9 @@ function OasisApp() {
             float isSky = smoothstep(135.0, 210.0, sDepth);
             float skyPass = isSky * smoothstep(0.28, 0.65, luma) * smoothstep(0.32, 0.62, clampedUv.y);
             godrays += s * skyPass * illumDecay;
-            illumDecay *= 0.895;
+            illumDecay *= 0.84;
           }
-          godrays *= (1.0 / 16.0);
+          godrays *= (1.0 / 10.0);
           vec2 toSun = vUv - sunPos;
           float sunDist = length(toSun);
           float radialFalloff = smoothstep(1.25, 0.0, sunDist);
@@ -587,7 +597,7 @@ function OasisApp() {
     scene.add(water.mesh);
     waterMatRef.current = water.material;
 
-    let rafId = 0, lastTime = performance.now();
+    let rafId = 0, lastTime = performance.now(), smoothDt = 0.016, dprCooldown = 0, dprScale = 1.0;
     const animate = (now) => {
       rafId = requestAnimationFrame(animate);
       const dt = Math.min((now - lastTime) * 0.001, 0.05);
@@ -608,6 +618,26 @@ function OasisApp() {
       moteMat.uniforms.uTime.value = now * 0.001;
       mistMat.uniforms.uTime.value = now * 0.001;
       renderWithPostFX();
+      // Adaptive DPR governor: keeps low-end mobile GPUs smooth without losing sharpness on fast GPUs
+      smoothDt = smoothDt * 0.92 + dt * 0.08;
+      dprCooldown = Math.max(0, dprCooldown - dt);
+      if (dprCooldown <= 0 && waterElapsed > 2.5) {
+        const baseDpr = getDpr();
+        let nextScale = dprScale;
+        if (smoothDt > 0.032 && dprScale > 0.78) nextScale = Math.max(0.78, dprScale - 0.12);
+        else if (smoothDt < 0.019 && dprScale < 1.0) nextScale = Math.min(1.0, dprScale + 0.08);
+        if (Math.abs(nextScale - dprScale) > 0.01) {
+          dprScale = nextScale;
+          curDpr = baseDpr * dprScale;
+          const cw = container.clientWidth || window.innerWidth, ch = container.clientHeight || window.innerHeight;
+          renderer.setPixelRatio(curDpr);
+          renderer.setSize(cw, ch, false);
+          const nW = Math.max(1, Math.round(cw * curDpr)), nH = Math.max(1, Math.round(ch * curDpr));
+          postRT.setSize(nW, nH);
+          postMat.uniforms.uTexelSize.value.set(1.0 / nW, 1.0 / nH);
+          dprCooldown = 1.8;
+        }
+      }
     };
     rafId = requestAnimationFrame(animate);
 
@@ -615,7 +645,7 @@ function OasisApp() {
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
       camera.aspect = w / h; camera.updateProjectionMatrix();
-      curDpr = getDpr();
+      curDpr = getDpr() * dprScale;
       renderer.setPixelRatio(curDpr);
       renderer.setSize(w, h);
       const nW = Math.max(1, Math.round(w * curDpr)), nH = Math.max(1, Math.round(h * curDpr));
