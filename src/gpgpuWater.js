@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 
 // =========================================================================
-// GPGPU PING-PONG 2D WAVE SOLVER & EXACT WATER-SIM CAUSTICS GENERATOR
-// Ported 1:1 from https://github.com/shifatmasud/Water-Sim
+// UNIFIED 256x256 GPGPU 2D WAVE SOLVER & EXACT WATER-SIM CAUSTICS GENERATOR
+// Loop 7: Dispersive multi-ring tap impulse, feathered Kelvin capsule wake,
+// surface-tension soft-knee Sobel normals, and verbatim Water-Sim caustics.
 // =========================================================================
 
 const commonVertexShader = /* glsl */ `
@@ -13,60 +14,157 @@ const commonVertexShader = /* glsl */ `
   }
 `;
 
+// 1. Dispersive multi-crest tap impulse (creates 3-5 concentric capillary-gravity rings)
 const dropShaderFs = /* glsl */ `
-  const float PI = 3.141592653589793;
   uniform sampler2D u_texture;
   uniform vec2 u_center;
-  uniform float u_radius;
-  uniform float u_strength;
+  uniform vec2 u_worldSize;
+  uniform float u_radius;     // meters (e.g. 0.56)
+  uniform float u_strength;   // velocity impulse (e.g. -0.22)
   varying vec2 v_uv;
 
   void main() {
     vec4 info = texture2D(u_texture, v_uv);
-    float drop = max(0.0, 1.0 - length(u_center - v_uv) / u_radius);
-    drop = 0.5 - cos(drop * PI) * 0.5;
-    info.r += drop * u_strength;
+    float d = length((v_uv - u_center) * u_worldSize);
+    float r = d / max(u_radius, 0.01);
+    if (r < 2.8) {
+      // Zero-center outward-propagating wave packet (no stamped bullseye pearl at r=0)
+      float env = exp(-0.52 * r * r);
+      float rings = sin(r * 4.6) * env * smoothstep(0.0, 0.38, r);
+      info.g += rings * u_strength;
+      info.r += rings * u_strength * 0.30;
+    }
+    info.r = clamp(info.r, -0.85, 0.85);
+    info.g = clamp(info.g, -0.42, 0.42);
     gl_FragColor = info;
   }
 `;
 
+// 2. Single-pass swept capsule SDF wake with feathered shoulder wavelets
+const wakeShaderFs = /* glsl */ `
+  uniform sampler2D u_texture;
+  uniform vec2 u_p0;
+  uniform vec2 u_p1;
+  uniform vec2 u_worldSize;
+  uniform float u_radius;     // meters (e.g. 0.25)
+  uniform float u_strength;   // velocity impulse (e.g. -0.122)
+  varying vec2 v_uv;
+
+  void main() {
+    vec4 info = texture2D(u_texture, v_uv);
+    vec2 p = v_uv * u_worldSize;
+    vec2 a = u_p0 * u_worldSize;
+    vec2 b = u_p1 * u_worldSize;
+    vec2 pa = p - a;
+    vec2 ba = b - a;
+    float segLen = length(ba);
+    float h = clamp(dot(pa, ba) / max(segLen * segLen, 1e-6), 0.0, 1.0);
+    float d = length(pa - ba * h);
+    float r = d / max(u_radius, 0.01);
+    if (r < 2.6) {
+      // Feathered Kelvin wake furrow: oblique divergent wavelet modulation breaks smooth gel look
+      vec2 dir = ba / max(segLen, 1e-5);
+      float along = dot(p, dir);
+      float env = exp(-0.98 * r * r);
+      float chevron = 0.68 + 0.32 * sin(along * 8.5 - d * 10.5);
+      float profile = (1.0 - 0.64 * r * r) * env * chevron;
+      float tipTaper = smoothstep(0.0, 0.16, h) * mix(1.0, 0.88, smoothstep(0.84, 1.0, h));
+      info.g += profile * u_strength * tipTaper;
+      info.r += profile * u_strength * 0.22 * tipTaper;
+    }
+    info.r = clamp(info.r, -0.85, 0.85);
+    info.g = clamp(info.g, -0.42, 0.42);
+    gl_FragColor = info;
+  }
+`;
+
+// 3. Aspect-corrected 9-point isotropic 2D wave PDE with viscous smoothing & bank absorption
 const updateShaderFs = /* glsl */ `
   uniform sampler2D u_texture;
-  uniform vec2 u_delta;
-  uniform float u_damping;
+  uniform vec2 u_delta;       // (1/256, 1/256)
+  uniform vec2 u_c2;          // (cx, cz) CFL-stable squared wave speeds
+  uniform float u_damping;    // 0.9905 per 60 Hz step
   varying vec2 v_uv;
 
   void main() {
     vec4 info = texture2D(u_texture, v_uv);
     vec2 dx = vec2(u_delta.x, 0.0);
     vec2 dy = vec2(0.0, u_delta.y);
-    float average = (
-      texture2D(u_texture, v_uv - dx).r +
-      texture2D(u_texture, v_uv + dx).r +
-      texture2D(u_texture, v_uv - dy).r +
-      texture2D(u_texture, v_uv + dy).r
-    ) * 0.25;
-    info.g += (average - info.r) * 2.0;
+
+    float hC  = info.r;
+    float hL  = texture2D(u_texture, v_uv - dx).r;
+    float hR  = texture2D(u_texture, v_uv + dx).r;
+    float hD  = texture2D(u_texture, v_uv - dy).r;
+    float hU  = texture2D(u_texture, v_uv + dy).r;
+    float hUL = texture2D(u_texture, v_uv - dx + dy).r;
+    float hUR = texture2D(u_texture, v_uv + dx + dy).r;
+    float hDL = texture2D(u_texture, v_uv - dx - dy).r;
+    float hDR = texture2D(u_texture, v_uv + dx - dy).r;
+
+    float d2x = hR - 2.0 * hC + hL;
+    float d2z = hU - 2.0 * hC + hD;
+    float diagLap = 0.5 * (hUL + hUR + hDL + hDR - 4.0 * hC);
+    float cAvg = 0.5 * (u_c2.x + u_c2.y);
+
+    float lap = 0.84 * (u_c2.x * d2x + u_c2.y * d2z) + 0.16 * cAvg * diagLap;
+
+    // Subtle surface-tension viscosity rounds off 1-texel kinks so crests roll like liquid glass
+    float avgN = (hL + hR + hD + hU) * 0.25;
+    info.g += lap;
     info.g *= u_damping;
-    info.r += info.g;
-    // Soft shoreline boundary absorption so waves never ring forever on edges
+    info.r = mix(info.r + info.g, avgN, 0.002);
+
+    // Soft UV-edge + elliptical bank absorption (prevents box-wall ringing & shallow caustic blowup)
     float edge = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y));
-    float absorb = smoothstep(0.0, 0.06, edge);
-    info.rg *= mix(0.82, 1.0, absorb);
+    float boxAbsorb = smoothstep(0.0, 0.08, edge);
+    vec2 centered = (v_uv - vec2(0.5, 0.584)) / vec2(0.35, 0.37);
+    float bankAbsorb = 1.0 - smoothstep(0.82, 1.18, length(centered));
+    float absorb = mix(0.84, 1.0, boxAbsorb * mix(0.32, 1.0, bankAbsorb));
+
+    info.r = clamp(info.r * absorb, -0.85, 0.85);
+    info.g = clamp(info.g * absorb, -0.42, 0.42);
     gl_FragColor = info;
   }
 `;
 
+// 4. Central-difference 3x3 Sobel normals with surface-tension soft-knee compression (+v = -Z)
 const normalShaderFs = /* glsl */ `
   uniform sampler2D u_texture;
-  uniform vec2 u_delta;
+  uniform vec2 u_delta;        // (1/256, 1/256)
+  uniform vec2 u_cellSize;     // (26/256, 22/256) in meters
+  uniform float u_heightScale; // physical meters per unit info.r
   varying vec2 v_uv;
 
   void main() {
     vec4 info = texture2D(u_texture, v_uv);
-    vec3 dx = vec3(u_delta.x, texture2D(u_texture, v_uv + vec2(u_delta.x, 0.0)).r - info.r, 0.0);
-    vec3 dy = vec3(0.0, texture2D(u_texture, v_uv + vec2(0.0, u_delta.y)).r - info.r, u_delta.y);
-    info.ba = normalize(cross(dy, dx)).xz;
+    vec2 dx = vec2(u_delta.x, 0.0);
+    vec2 dy = vec2(0.0, u_delta.y);
+
+    float hL  = texture2D(u_texture, v_uv - dx).r;
+    float hR  = texture2D(u_texture, v_uv + dx).r;
+    float hD  = texture2D(u_texture, v_uv - dy).r;
+    float hU  = texture2D(u_texture, v_uv + dy).r;
+    float hUL = texture2D(u_texture, v_uv - dx + dy).r;
+    float hUR = texture2D(u_texture, v_uv + dx + dy).r;
+    float hDL = texture2D(u_texture, v_uv - dx - dy).r;
+    float hDR = texture2D(u_texture, v_uv + dx - dy).r;
+
+    float gx = (hUR + 2.0 * hR + hDR) - (hUL + 2.0 * hL + hDL);
+    float gv = (hUL + 2.0 * hU + hUR) - (hDL + 2.0 * hD + hDR);
+
+    float dhdx =  gx * u_heightScale / (8.0 * u_cellSize.x);
+    float dhdz = -gv * u_heightScale / (8.0 * u_cellSize.y); // +v is -Z
+
+    // Soft-knee slope limiter: keeps gentle ripples super crisp while preventing razor creases & caustic fold-over
+    vec2 g = vec2(dhdx, dhdz);
+    float gm = length(g);
+    float maxSlope = 0.38;
+    if (gm > 1e-5) {
+      g *= (maxSlope * tanh(gm / maxSlope)) / gm;
+    }
+
+    vec3 n = normalize(vec3(-g.x, 1.0, -g.y));
+    info.ba = n.xz;
     gl_FragColor = info;
   }
 `;
@@ -154,9 +252,12 @@ const blurFragmentShader = /* glsl */ `
 `;
 
 export class GPGPUWater {
-  constructor(renderer, size = 128) {
+  constructor(renderer, size = 256, worldW = 26.0, worldH = 22.0) {
     this.size = size;
+    this.worldW = worldW;
+    this.worldH = worldH;
     this.renderer = renderer;
+    this._accum = 0;
     this.scene = new THREE.Scene();
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
@@ -175,11 +276,19 @@ export class GPGPUWater {
       swap() { const t = this.read; this.read = this.write; this.write = t; },
     };
 
+    const cellX = worldW / size;
+    const cellZ = worldH / size;
+    const waveSpeed = 2.15;
+    const fixedDt = 1.0 / 60.0;
+    const cx = Math.pow((waveSpeed * fixedDt) / cellX, 2);
+    const cz = Math.pow((waveSpeed * fixedDt) / cellZ, 2);
+
     this.dropMat = new THREE.ShaderMaterial({
       uniforms: {
         u_texture: { value: null },
         u_center: { value: new THREE.Vector2() },
-        u_radius: { value: 0.04 },
+        u_worldSize: { value: new THREE.Vector2(worldW, worldH) },
+        u_radius: { value: 0.56 },
         u_strength: { value: 0.0 },
       },
       vertexShader: commonVertexShader,
@@ -187,11 +296,26 @@ export class GPGPUWater {
       depthTest: false,
       depthWrite: false,
     });
+    this.wakeMat = new THREE.ShaderMaterial({
+      uniforms: {
+        u_texture: { value: null },
+        u_p0: { value: new THREE.Vector2() },
+        u_p1: { value: new THREE.Vector2() },
+        u_worldSize: { value: new THREE.Vector2(worldW, worldH) },
+        u_radius: { value: 0.25 },
+        u_strength: { value: 0.0 },
+      },
+      vertexShader: commonVertexShader,
+      fragmentShader: wakeShaderFs,
+      depthTest: false,
+      depthWrite: false,
+    });
     this.updateMat = new THREE.ShaderMaterial({
       uniforms: {
         u_texture: { value: null },
         u_delta: { value: new THREE.Vector2(1 / size, 1 / size) },
-        u_damping: { value: 0.972 },
+        u_c2: { value: new THREE.Vector2(cx, cz) },
+        u_damping: { value: 0.9905 },
       },
       vertexShader: commonVertexShader,
       fragmentShader: updateShaderFs,
@@ -202,6 +326,8 @@ export class GPGPUWater {
       uniforms: {
         u_texture: { value: null },
         u_delta: { value: new THREE.Vector2(1 / size, 1 / size) },
+        u_cellSize: { value: new THREE.Vector2(cellX, cellZ) },
+        u_heightScale: { value: 0.24 },
       },
       vertexShader: commonVertexShader,
       fragmentShader: normalShaderFs,
@@ -224,12 +350,22 @@ export class GPGPUWater {
     this.targets.swap();
   }
 
-  addDrop(u, v, radius = 0.042, strength = -0.14) {
+  addDrop(u, v, radiusMeters = 0.56, strength = -0.22) {
     this.mesh.material = this.dropMat;
     this.dropMat.uniforms.u_center.value.set(u, v);
-    this.dropMat.uniforms.u_radius.value = radius;
+    this.dropMat.uniforms.u_radius.value = radiusMeters;
     this.dropMat.uniforms.u_strength.value = strength;
     this.dropMat.uniforms.u_texture.value = this.targets.read.texture;
+    this._renderPass();
+  }
+
+  addCapsuleWake(u0, v0, u1, v1, radiusMeters = 0.25, strength = -0.122) {
+    this.mesh.material = this.wakeMat;
+    this.wakeMat.uniforms.u_p0.value.set(u0, v0);
+    this.wakeMat.uniforms.u_p1.value.set(u1, v1);
+    this.wakeMat.uniforms.u_radius.value = radiusMeters;
+    this.wakeMat.uniforms.u_strength.value = strength;
+    this.wakeMat.uniforms.u_texture.value = this.targets.read.texture;
     this._renderPass();
   }
 
@@ -245,6 +381,19 @@ export class GPGPUWater {
     this._renderPass();
   }
 
+  advance(dt) {
+    const FIXED_DT = 1.0 / 60.0;
+    this._accum = Math.min(this._accum + dt, FIXED_DT * 3.0);
+    let stepped = false;
+    while (this._accum >= FIXED_DT) {
+      this.step();
+      this._accum -= FIXED_DT;
+      stepped = true;
+    }
+    if (stepped) this.updateNormals();
+    return stepped;
+  }
+
   getTexture() { return this.targets.read.texture; }
 
   dispose() {
@@ -252,6 +401,7 @@ export class GPGPUWater {
     this.targets.write.dispose();
     this.mesh.geometry.dispose();
     this.dropMat.dispose();
+    this.wakeMat.dispose();
     this.updateMat.dispose();
     this.normalMat.dispose();
   }

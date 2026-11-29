@@ -525,7 +525,7 @@ function OasisApp() {
     function triggerClickRipple(clientX, clientY) {
       const hit = intersectWater(clientX, clientY);
       if (!hit || hit.x === null) return;
-      water.addDropWorld(hit.x, hit.z, 0.024, -0.15);
+      water.addDropWorld(hit.x, hit.z, 0.56, -0.22);
       water.spawnSpray(hit.x, hit.z, 72, 1.05);
       audioEngine.triggerWaterDrop(hit.nx, 0.9);
     }
@@ -545,11 +545,12 @@ function OasisApp() {
         if (lastHitX > 500) { lastHitX = hit.x; lastHitZ = hit.z; return; }
         const vx = hit.x - lastHitX, vz = hit.z - lastHitZ;
         const moveDist = Math.hypot(vx, vz);
-        if (nowMs - lastWakeMs > 18 && moveDist > 0.04) {
+        if (nowMs - lastWakeMs > 12 && moveDist > 0.025) {
           const prevX = lastHitX, prevZ = lastHitZ;
           lastWakeMs = nowMs; lastHitX = hit.x; lastHitZ = hit.z;
-          water.addWakeWorld(prevX, prevZ, hit.x, hit.z, isTouch ? -0.068 : -0.052);
-          if (speed > 0.08) water.spawnSpray(hit.x, hit.z, 12, 0.52 + speed * 0.48, vx / moveDist, vz / moveDist);
+          const wakeStrength = (isTouch ? -0.128 : -0.110) * (0.76 + 0.45 * speed);
+          water.addWakeWorld(prevX, prevZ, hit.x, hit.z, wakeStrength, 0.25);
+          if (speed > 0.32) water.spawnSpray(hit.x, hit.z, 6, 0.38 + speed * 0.35, vx / moveDist, vz / moveDist);
         }
       } else {
         lastHitX = 999; lastHitZ = 999;
