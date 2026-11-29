@@ -127,12 +127,14 @@ function createOasisFoliage(realGeos, renderer) {
           #include <emissivemap_fragment>
           vec3 bV = normalize(cameraPosition - vBotWorldPos);
           vec3 bN = normalize(vBotWorldNorm) * (gl_FrontFacing ? 1.0 : -1.0);
-          float hAO = mix(0.26, 1.0, smoothstep(0.02, 0.72, vBotLocalY));
+          float hAO = mix(0.46, 1.0, smoothstep(0.02, 0.62, vBotLocalY));
           diffuseColor.rgb *= hAO;
           float wrapL = clamp(dot(bN, uSunDir) * 0.5 + 0.5, 0.0, 1.0);
-          float backL = pow(clamp(dot(bV, -uSunDir), 0.0, 1.0), 3.5) * smoothstep(0.25, 0.92, wrapL);
-          float rimL  = pow(1.0 - abs(dot(bN, bV)), 3.6) * smoothstep(0.45, 0.95, wrapL);
-          totalEmissiveRadiance += uSssCol * diffuseColor.rgb * (backL * 0.65 + rimL * 0.16) * uSssAmt * hAO;
+          float backL = pow(clamp(dot(bV, -uSunDir), 0.0, 1.0), 2.4) * smoothstep(0.18, 0.92, wrapL);
+          float rimL  = pow(1.0 - abs(dot(bN, bV)), 2.6) * smoothstep(0.32, 0.95, wrapL);
+          float sandBounce = clamp(0.55 - bN.y * 0.45, 0.0, 1.0);
+          totalEmissiveRadiance += diffuseColor.rgb * vec3(0.38, 0.30, 0.16) * (0.24 + sandBounce * 0.35) * hAO;
+          totalEmissiveRadiance += uSssCol * diffuseColor.rgb * (backL * 1.15 + rimL * 0.48) * uSssAmt * hAO;
         `)
         .replace('#include <lights_fragment_end>', /* glsl */ `
           #include <lights_fragment_end>
@@ -174,11 +176,11 @@ function createOasisFoliage(realGeos, renderer) {
   const violetTex = createArchingVioletSprayTexture();
   const flowerMat = new THREE.MeshStandardMaterial({
     map: flowerTex, alphaTest: 0.38, side: THREE.DoubleSide, roughness: 0.82, metalness: 0.0, envMapIntensity: 0.18,
-    emissive: new THREE.Color('#1c1012'), emissiveIntensity: 0.06,
+    emissive: new THREE.Color('#3a1c18'), emissiveIntensity: 0.24,
   });
   const violetMat = new THREE.MeshStandardMaterial({
     map: violetTex, alphaTest: 0.38, side: THREE.DoubleSide, roughness: 0.80, metalness: 0.0, envMapIntensity: 0.18,
-    emissive: new THREE.Color('#241042'), emissiveIntensity: 0.10,
+    emissive: new THREE.Color('#3a1c66'), emissiveIntensity: 0.26,
   });
 
   function createCrossCardGeo(w, h) {
@@ -202,17 +204,17 @@ function createOasisFoliage(realGeos, renderer) {
   const dummy = new THREE.Object3D();
 
   const FOLIAGE_TINTS = [
-    new THREE.Color('#5a7a3a'),
-    new THREE.Color('#729248'),
-    new THREE.Color('#88a452'),
-    new THREE.Color('#425e2c'),
+    new THREE.Color('#6a8c44'),
+    new THREE.Color('#82a252'),
+    new THREE.Color('#96b25c'),
+    new THREE.Color('#527038'),
   ];
   const BLOOM_TINTS = [
-    new THREE.Color('#e2422e'),
-    new THREE.Color('#f06c2c'),
-    new THREE.Color('#d84a82'),
-    new THREE.Color('#7e52e8'),
-    new THREE.Color('#e85a34'),
+    new THREE.Color('#f24c32'),
+    new THREE.Color('#ff7e30'),
+    new THREE.Color('#e8528a'),
+    new THREE.Color('#9468ff'),
+    new THREE.Color('#f46638'),
   ];
   const VIOLET_TINTS = [new THREE.Color('#c8a4ff'), new THREE.Color('#a87ef0'), new THREE.Color('#d6b8ff')];
 
@@ -276,8 +278,8 @@ function createOasisFoliage(realGeos, renderer) {
     calaC.push(new THREE.Color('#92b45c'));
   }
 
-  const leftArc  = Array.from({ length: 24 }, (_, i) => Math.PI * 0.56 + (i / 23) * Math.PI * 0.80);
-  const rightArc = Array.from({ length: 24 }, (_, i) => -Math.PI * 0.36 + (i / 23) * Math.PI * 0.80);
+  const leftArc  = Array.from({ length: 34 }, (_, i) => Math.PI * 0.54 + (i / 33) * Math.PI * 0.84);
+  const rightArc = Array.from({ length: 34 }, (_, i) => -Math.PI * 0.38 + (i / 33) * Math.PI * 0.84);
   for (const list of [leftArc, rightArc]) {
     list.forEach((ang, ai) => {
       for (const rMul of (ai % 2 === 0 ? [0.96, 1.14] : [1.02])) {
@@ -329,9 +331,9 @@ function createOasisFoliage(realGeos, renderer) {
       impostorUniformsList.push(imp.userData.impostorUniforms);
       bakeMat.dispose();
     }
-    addPlantImpostor(fernGeo, 0x3f5e28, fernM, fernC, '#c8be54', 0.34);
-    addPlantImpostor(calaGeo, 0x2c4820, calaM, calaC, '#b2b84a', 0.26);
-    addPlantImpostor(flowGeo, 0x6c7234, flowM, flowC, '#c8b252', 0.26);
+    addPlantImpostor(fernGeo, 0x527436, fernM, fernC, '#dce062', 0.52);
+    addPlantImpostor(calaGeo, 0x3e622c, calaM, calaC, '#c8d058', 0.42);
+    addPlantImpostor(flowGeo, 0x7c8642, flowM, flowC, '#e0ca62', 0.42);
   } else {
     attachBotanicalSSS(realFernMat, SUN_DIRECTION, '#c8be54', 0.36, 'bot-sss-fern');
     attachBotanicalSSS(realCalaMat, SUN_DIRECTION, '#b2b84a', 0.30, 'bot-sss-cala');
@@ -344,9 +346,9 @@ function createOasisFoliage(realGeos, renderer) {
   function build3DSwordFernBush(cx, cz) {
     const positions = [], uvs = [], colors = [], indices = [];
     const fRng = createRng(33109);
-    const colCore = new THREE.Color('#102008');
-    const colMid  = new THREE.Color('#2d4d16');
-    const colTip  = new THREE.Color('#6a842e');
+    const colCore = new THREE.Color('#223a12');
+    const colMid  = new THREE.Color('#486e24');
+    const colTip  = new THREE.Color('#8ea83e');
     const tmp = new THREE.Color();
 
     const frondCount = 11;
@@ -411,9 +413,9 @@ function createOasisFoliage(realGeos, renderer) {
   function build3DAgaveRosette(cx, cz) {
     const positions = [], uvs = [], colors = [], indices = [];
     const aRng = createRng(44921);
-    const colBase = new THREE.Color('#14280e');
-    const colMid  = new THREE.Color('#2b4a1e');
-    const colTip  = new THREE.Color('#6a8236');
+    const colBase = new THREE.Color('#223d18');
+    const colMid  = new THREE.Color('#3e662b');
+    const colTip  = new THREE.Color('#84a046');
     const tmp = new THREE.Color();
     const GOLDEN = 2.39996323;
 

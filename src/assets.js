@@ -197,11 +197,11 @@ function getTerrainHeight(x, z) {
   const sd = getBasinSignedDistance(x, z);
   let y = 0.0;
   if (sd < 0.0) {
-    const inward = clamp(-sd / 7.5, 0.0, 1.0);
-    const bowl = Math.pow(smoothstep(0.0, 1.0, inward), 0.72);
-    const deepLeft = Math.exp(-(Math.pow(x + 4.5, 2) / 46.0 + Math.pow(z + 1.2, 2) / 34.0));
-    const frontShallow = smoothstep(3.2, 10.4, z) * 0.62;
-    const depth = clamp(0.95 + 1.25 * deepLeft - frontShallow, 0.22, 2.25);
+    const inward = clamp(-sd / 6.8, 0.0, 1.0);
+    const bowl = Math.pow(smoothstep(0.0, 1.0, inward), 0.56);
+    const deepLeft = Math.exp(-(Math.pow(x + 4.2, 2) / 48.0 + Math.pow(z + 1.0, 2) / 36.0));
+    const frontShallow = smoothstep(3.8, 10.6, z) * 0.52;
+    const depth = clamp(1.75 + 2.15 * deepLeft - frontShallow, 0.35, 4.20);
     y = -bowl * depth;
   } else {
     y = 0.04 + 0.52 * smoothstep(0.0, 9.5, sd);
