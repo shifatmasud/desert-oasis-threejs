@@ -1,18 +1,6 @@
 import * as THREE from 'three';
 import { SUN_DIRECTION, getTerrainHeight, getBasinSignedDistance, createRng } from './assets.js';
 
-// =========================================================================
-// 100% REAL 3D BOTANICAL OASIS UNDERSTORY (REAL-LIFE CANOPY STUDY v2)
-// Every bush, fern, agave, hibiscus cluster, and French lavender clump is
-// sculpted 3D GPU-instanced geometry grounded into the sand, with:
-//   - Branching woody shrubs + 82 layered ovate 3D leaves + low skirt foliage
-//   - Lush Boston/sword ferns with 3D rachis & 30-deg V-tilted overlapping pinnae
-//   - Ruffled 5-petal hibiscus blooms emerging at sunlit outer branch tips
-//   - Solid cylindrical French lavender spikes + crown bracts + sage stems
-//   - Fleshy glaucous blue-green desert agave rosettes with dark spines
-//   - Blended canopy-dome normals, soft interior AO, golden-hour SSS & cuticle sheen
-// =========================================================================
-
 function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms, canopyBlend = 0.36, specBoost = 0.44) {
   mat.customProgramCacheKey = () => `oasis-3d-bot-sss-v71-${canopyBlend.toFixed(2)}-${specBoost.toFixed(2)}`;
   mat.onBeforeCompile = (shader) => {
@@ -26,8 +14,6 @@ function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms, cano
       .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uCanopyBlend;\nvarying vec3 vBotWorldPos;\nvarying vec3 vBotWorldNorm;\nvarying vec3 vBotLocalPos;')
       .replace('#include <beginnormal_vertex>', /* glsl */ `
         #include <beginnormal_vertex>
-        // Blend sharp per-leaf normal with smooth outward canopy-dome normal
-        // so shrub crowns catch golden-hour light as cohesive natural volumes
         vec3 canopyDir = normalize(position - vec3(0.0, 0.16, 0.0) + vec3(0.0, 0.001, 0.0));
         objectNormal = normalize(mix(objectNormal, canopyDir, uCanopyBlend));
       `)
@@ -61,7 +47,6 @@ function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms, cano
         #include <emissivemap_fragment>
         vec3 bV = normalize(cameraPosition - vBotWorldPos);
         vec3 bN = normalize(vBotWorldNorm) * (gl_FrontFacing ? 1.0 : -1.0);
-        // Natural interior-to-exterior canopy AO (soft dark core, luminous outer shoots)
         float radAO = mix(0.66, 1.0, smoothstep(0.08, 0.56, length(vBotLocalPos - vec3(0.0, 0.14, 0.0))));
         float hAO   = mix(0.62, 1.0, smoothstep(-0.02, 0.42, vBotLocalPos.y));
         float canopyAO = mix(hAO, min(hAO, radAO) * 0.40 + radAO * 0.60, 0.60);
@@ -71,7 +56,6 @@ function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms, cano
         float backL = pow(clamp(dot(bV, -uSunDir), 0.0, 1.0), 2.1) * smoothstep(0.10, 0.90, wrapL);
         float rimL  = pow(1.0 - abs(dot(bN, bV)), 2.2) * smoothstep(0.18, 0.94, wrapL);
         float sandBounce = clamp(0.62 - bN.y * 0.40, 0.0, 1.0);
-        // Warm golden-hour desert sand bounce + backlit leaf translucency
         totalEmissiveRadiance += diffuseColor.rgb * vec3(0.50, 0.40, 0.22) * (0.28 + sandBounce * 0.42) * canopyAO;
         totalEmissiveRadiance += uSssCol * diffuseColor.rgb * (backL * 1.25 + rimL * 0.60) * uSssAmt * canopyAO;
       `)
@@ -83,7 +67,6 @@ function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms, cano
   };
 }
 
-// Helper: push a 3D tapered 3-sided stem/branch segment (always visible from every angle)
 function pushBranchSeg(positions, colors, indices, p0, p1, r0, r1, col0, col1) {
   const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
   const len = Math.hypot(dx, dy, dz) || 1e-5;
@@ -113,7 +96,6 @@ function pushBranchSeg(positions, colors, indices, p0, p1, r0, r1, col0, col1) {
   }
 }
 
-// Helper: push a sculpted 3D ovate leaf (5 verts, 4 tris, V-folded along midrib & gently arched)
 function pushOvateLeaf(positions, colors, indices, origin, yaw, pitch, roll, len, maxW, colBase, colTip) {
   const cY = Math.cos(yaw), sY = Math.sin(yaw);
   const cP = Math.cos(pitch), sP = Math.sin(pitch);
@@ -165,11 +147,6 @@ function pushOvateLeaf(positions, colors, indices, origin, yaw, pitch, roll, len
   );
 }
 
-// =========================================================================
-// 1. REAL 3D BRANCHING OASIS SHRUB (Hibiscus / Oleander-style woody bush)
-//    7 curving woody stems + 12 low skirt leaves hugging the sand base +
-//    70 layered 3D ovate leaves in whorled/alternate phyllotaxis clusters
-// =========================================================================
 function build3DBroadLeafShrubGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(11207);
@@ -185,7 +162,6 @@ function build3DBroadLeafShrubGeo() {
 
   const GOLDEN = 2.39996323;
 
-  // Low sand-hugging skirt leaves around the base (hides woody legs seamlessly)
   for (let s = 0; s < 12; s++) {
     const syaw = (s / 12) * Math.PI * 2 + (rng() - 0.5) * 0.35;
     const rad = 0.10 + rng() * 0.14;
@@ -248,13 +224,6 @@ function build3DBroadLeafShrubGeo() {
   return geo;
 }
 
-// =========================================================================
-// 2. REAL 3D BOSTON / SWORD FERN CLUMP (Nephrolepis exaltata)
-//    10 arching fronds in 2 tiers (4 upright young lime-green inner fronds +
-//    6 cascading emerald outer fronds). Each frond has 14 closely-packed,
-//    30-deg V-tilted & pitched oblong pinna pairs so leaflets NEVER collapse
-//    into edge-on hairlines from any camera angle!
-// =========================================================================
 function build3DCompactFernGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(22911);
@@ -264,7 +233,7 @@ function build3DCompactFernGeo() {
   const colTip  = new THREE.Color('#a4c446');
   const tmp = new THREE.Color();
 
-  const fronds = 10;
+  const fronds = 8;
   for (let f = 0; f < fronds; f++) {
     const isInner = f < 4;
     const yaw = (isInner ? (f / 4) * Math.PI * 2 + 0.45 : ((f - 4) / 6) * Math.PI * 2) + (rng() - 0.5) * 0.28;
@@ -287,14 +256,12 @@ function build3DCompactFernGeo() {
       pushBranchSeg(positions, colors, indices, [prevX, prevY, prevZ], [rx, ry, rz], sw0, sw1, colStem, colMid);
       prevX = rx; prevY = ry; prevZ = rz;
 
-      // Dense overlapping oblong pinnae with 32-deg upward V-dihedral & twist
-      // so the lush green leaf surface is clearly visible from side & low angles!
       const env = Math.sin(Math.pow(t, 0.68) * Math.PI);
       const pLen = 0.048 + env * (isInner ? 0.125 : 0.165);
       const stepDist = (fLen * 0.92) / (pairs - 1);
       const pHalfW = Math.min(0.046, stepDist * 0.54) * (0.62 + env * 0.42);
-      const vLift = pLen * 0.32;       // 3D upward V-trough dihedral
-      const bladeTwist = pHalfW * 0.48; // subtle vertical pitch twist so pinna has 3D thickness from side
+      const vLift = pLen * 0.32;
+      const bladeTwist = pHalfW * 0.48;
 
       const brightLift = isInner ? 1.12 : 1.02;
       tmp.copy(colCore).lerp(colMid, Math.min(t * 1.25, 1.0)).lerp(colTip, Math.max(0, (t - 0.40) / 0.60));
@@ -333,11 +300,6 @@ function build3DCompactFernGeo() {
   return geo;
 }
 
-// =========================================================================
-// 3. REAL 3D HIBISCUS FLOWERING CLUSTER (Blooms + Glossy Collar Foliage)
-//    3 wide, overlapping 5-petal ruffled hibiscus cups with protruding
-//    golden stamen columns, nestled directly inside 6 glossy collar leaves
-// =========================================================================
 function build3DFlowerClusterGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(55103);
@@ -356,7 +318,6 @@ function build3DFlowerClusterGeo() {
   const colLeafB = new THREE.Color('#284c18');
   const colLeafT = new THREE.Color('#548428');
 
-  // 6 glossy collar leaves directly cradling the blossoms
   for (let l = 0; l < 6; l++) {
     const lyaw = (l / 6) * Math.PI * 2 + (rng() - 0.5) * 0.35;
     pushOvateLeaf(
@@ -430,11 +391,6 @@ function build3DFlowerClusterGeo() {
   return geo;
 }
 
-// =========================================================================
-// 4. REAL 3D FRENCH LAVENDER CLUMP (Lavandula stoechas)
-//    Basal silvery-sage leaf tuft + 5 sturdy 3D sage stems + 5 solid
-//    continuous 3D cylindrical flower heads crowned with violet bracts
-// =========================================================================
 function build3DVioletSpikeGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(77219);
@@ -492,11 +448,6 @@ function build3DVioletSpikeGeo() {
   return geo;
 }
 
-// =========================================================================
-// 5. REAL 3D FLESHY DESERT AGAVE ROSETTE (Agave americana)
-//    22 thick channeled glaucous blue-green succulent blades in Fibonacci
-//    phyllotaxis with dark mahogany terminal spines, rooted -0.14m into sand.
-// =========================================================================
 function build3DAgaveGeo(blades = 22) {
   const positions = [], colors = [], indices = [];
   const aRng = createRng(44921);
@@ -516,7 +467,7 @@ function build3DAgaveGeo(blades = 22) {
     const cY = Math.cos(yaw), sY = Math.sin(yaw);
 
     const vStart = positions.length / 3;
-    const segs = 4;
+    const segs = 3;
     for (let s = 0; s <= segs; s++) {
       const f = s / segs;
       const d = f * len;
@@ -629,7 +580,6 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
   ];
 
   function placeGardenCluster(x, z, scaleBoost, isFG) {
-    // 1. Real 3D branching leafy shrub canopy (firmly rooted in sand)
     if (isFG || rng() < 0.78) {
       const sx = x + (rng() - 0.5) * 0.65;
       const sz = z + (rng() - 0.5) * 0.65;
@@ -641,7 +591,6 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
       shrubM.push(dummy.matrix.clone());
       shrubC.push(FOLIAGE_TINTS[Math.floor(rng() * FOLIAGE_TINTS.length)]);
     }
-    // 2. Real 3D arching Boston/sword fern clump (rooted at local terrain height)
     if (isFG || rng() < 0.72) {
       const fx = x + (rng() - 0.5) * 0.72;
       const fz = z + (rng() - 0.5) * 0.72;
@@ -653,7 +602,6 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
       fernM.push(dummy.matrix.clone());
       fernC.push(FOLIAGE_TINTS[Math.floor(rng() * 3)]);
     }
-    // 3. Real 3D hibiscus flowering clusters emerging at the sunlit outer canopy surface
     const nFlw = isFG ? 3 : 2;
     for (let f = 0; f < nFlw; f++) {
       const bx = x + (rng() - 0.5) * 0.96;
@@ -665,7 +613,6 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
       flwM.push(dummy.matrix.clone());
       flwC.push(BLOOM_TINTS[Math.floor(rng() * BLOOM_TINTS.length)]);
     }
-    // 4. Real 3D French lavender clumps rooted directly into the bank
     if (rng() < (isFG ? 0.86 : 0.62)) {
       const nv = isFG ? 2 : 1;
       for (let v = 0; v < nv; v++) {
@@ -681,7 +628,6 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
     }
   }
 
-  // Shore-hugging 3D garden arcs (left & right pond banks)
   const leftArc  = Array.from({ length: 30 }, (_, i) => Math.PI * 0.54 + (i / 29) * Math.PI * 0.84);
   const rightArc = Array.from({ length: 30 }, (_, i) => -Math.PI * 0.38 + (i / 29) * Math.PI * 0.84);
   for (const list of [leftArc, rightArc]) {
@@ -698,7 +644,6 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
     });
   }
 
-  // Hero foreground 3D botanical framing clusters
   const fgSpots = [
     [-6.4, 11.8, 1.16], [-5.2, 12.8, 1.18], [-4.6, 13.8, 1.06], [-6.2, 14.2, 1.18], [-7.4, 13.0, 1.20], [-8.0, 11.0, 1.12],
     [ 6.4, 11.8, 1.16], [ 5.2, 12.8, 1.18], [ 4.6, 13.8, 1.06], [ 6.2, 14.2, 1.18], [ 7.4, 13.0, 1.20], [ 8.0, 11.0, 1.12],
@@ -706,7 +651,6 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
   ];
   fgSpots.forEach(([fx, fz, sc]) => placeGardenCluster(fx, fz, sc, true));
 
-  // Hero foreground 3D Agave rosettes
   const agaveSpots = [
     [2.75, 12.5, 1.48], [4.05, 11.6, 1.26], [5.1, 13.2, 1.08],
     [-3.15, 12.2, 1.24], [-4.4, 12.0, 1.14], [-6.8, 9.4, 1.05], [7.2, 9.6, 1.05],
@@ -720,7 +664,6 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
     agaveC.push(AGAVE_TINTS[ai % AGAVE_TINTS.length]);
   });
 
-  // Extra arching 3D Boston sword-ferns sweeping into lower-left foreground
   [[-3.15, 12.2, 1.54], [-4.25, 11.7, 1.48], [-2.55, 13.1, 1.28]].forEach(([fx, fz, fsc], fi) => {
     dummy.position.set(fx, getTerrainHeight(fx, fz) + 0.02, fz);
     dummy.rotation.set(0.04, -0.5 + fi * 0.7, 0.02);
@@ -730,7 +673,6 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
     fernC.push(new THREE.Color('#a8c85e'));
   });
 
-  // Extra 3D French lavender clumps framing left foreground
   const leftVioletSpots = [
     [-4.6, 11.4, 1.18], [-3.8, 12.1, 1.12], [-5.2, 12.4, 1.22], [-4.2, 13.0, 1.10],
     [-5.6, 10.6, 1.14], [-3.3, 11.7, 1.02], [-4.9, 13.5, 1.14], [-6.1, 11.9, 1.18],

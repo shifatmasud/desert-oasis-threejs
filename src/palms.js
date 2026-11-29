@@ -11,7 +11,6 @@ function createPalmGrove(sunDir, renderer) {
     uWindAmp: { value: 0.16 },
   };
 
-  // 100% 3D-Modeled Palm Frond Material (matte-waxy foliage, low specular reflection)
   const frondMaterial = new THREE.MeshStandardMaterial({
     vertexColors: true,
     normalScale: new THREE.Vector2(0.35, 0.35),
@@ -157,7 +156,7 @@ function createPalmGrove(sunDir, renderer) {
       }
     }
 
-    const pairs = 22, leafSegs = 2;
+    const pairs = 15, leafSegs = 2;
     const colBase = new THREE.Color('#3a5422');
     const colMid  = new THREE.Color('#6f8c34');
     const colTip  = new THREE.Color('#bcc250');
@@ -169,7 +168,7 @@ function createPalmGrove(sunDir, renderer) {
       const [, ty, tz] = rachisTangent(t);
       const env = Math.sin(Math.pow((t - 0.06) / 0.94, 0.72) * Math.PI);
       const baseLen = (0.28 + env * 0.84) * (0.90 + rng() * 0.20);
-      const baseW   = (0.068 + env * 0.072) * (0.92 + rng() * 0.16);
+      const baseW   = (0.076 + env * 0.080) * (0.92 + rng() * 0.16);
       const frondTwist = Math.pow(t, 1.5) * 0.30;
 
       for (const side of [-1, 1]) {
@@ -312,7 +311,6 @@ function createPalmGrove(sunDir, renderer) {
   const euler = new THREE.Euler(0, 0, 0, 'YXZ');
   const GOLDEN_ANGLE = 2.39996323;
 
-  // Static-batch ALL 10 trunks + 10 crown bulbs into 1 single BufferGeometry (20 draw calls -> 1 draw call!)
   const mergedPos = [], mergedNorm = [], mergedUv = [], mergedIdx = [];
   let vertOffset = 0;
   function appendGeo(geo, mat4) {

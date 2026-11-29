@@ -186,7 +186,8 @@ function OasisApp() {
     const height = container.clientHeight || window.innerHeight || 768;
 
     const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
-    const getDpr = () => Math.min(window.devicePixelRatio || 1, 1.2);
+    const isMobileDev = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || Math.min(window.innerWidth || 1280, window.innerHeight || 720) <= 520;
+    const getDpr = () => Math.min(window.devicePixelRatio || 1, isMobileDev ? 1.0 : 1.2);
     let curDpr = getDpr();
     renderer.setPixelRatio(curDpr);
     renderer.setSize(width, height);
@@ -270,7 +271,7 @@ function OasisApp() {
     moteGeo.setAttribute('aSize', new THREE.BufferAttribute(moteSize, 1));
     const moteMat = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      uniforms: { uTime: { value: 0.0 }, uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) } },
+      uniforms: { uTime: { value: 0.0 }, uPixelRatio: { value: curDpr } },
       vertexShader: /* glsl */ `
         in float aSeed; in float aSize;
         uniform float uTime; uniform float uPixelRatio;
@@ -618,7 +619,6 @@ function OasisApp() {
       moteMat.uniforms.uTime.value = now * 0.001;
       mistMat.uniforms.uTime.value = now * 0.001;
       renderWithPostFX();
-      // Adaptive DPR governor: keeps low-end mobile GPUs smooth without losing sharpness on fast GPUs
       smoothDt = smoothDt * 0.92 + dt * 0.08;
       dprCooldown = Math.max(0, dprCooldown - dt);
       if (dprCooldown <= 0 && waterElapsed > 2.5) {

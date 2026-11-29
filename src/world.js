@@ -189,7 +189,7 @@ function createSkyDome(sunDir) {
     }
   `;
   const mesh = new THREE.Mesh(
-    new THREE.SphereGeometry(260, 48, 32),
+    new THREE.SphereGeometry(260, 32, 20),
     new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader,
@@ -210,7 +210,7 @@ function createSkyDome(sunDir) {
 }
 
 function createDesertTerrain(sunDir) {
-  const geometry = new THREE.PlaneGeometry(230, 185, 128, 104);
+  const geometry = new THREE.PlaneGeometry(230, 185, 92, 76);
   geometry.rotateX(-Math.PI * 0.5);
   geometry.translate(0.0, 0.0, -52.0);
 
@@ -458,7 +458,7 @@ function createDesertTerrain(sunDir) {
 
 function createOasisWater(sunDir, renderer) {
   const WATER_W = 26.0, WATER_H = 22.0, WATER_CZ = 2.0;
-  const geometry = new THREE.PlaneGeometry(WATER_W, WATER_H, 72, 72);
+  const geometry = new THREE.PlaneGeometry(WATER_W, WATER_H, 52, 52);
   geometry.rotateX(-Math.PI * 0.5);
   geometry.translate(0.0, WATER_LEVEL, WATER_CZ);
 
@@ -472,7 +472,8 @@ function createOasisWater(sunDir, renderer) {
   const gpgpu = renderer ? new GPGPUWater(renderer, 256, WATER_W, WATER_H) : null;
   const causticsGen = renderer ? new CausticsGenerator(new THREE.PlaneGeometry(2, 2, 64, 64), 512) : null;
 
-  const reflectTarget = new THREE.WebGLRenderTarget(384, 216, {
+  const isMobileRt = (typeof window !== 'undefined') && (/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || Math.min(window.innerWidth || 1280, window.innerHeight || 720) <= 520);
+  const reflectTarget = new THREE.WebGLRenderTarget(isMobileRt ? 256 : 384, isMobileRt ? 144 : 216, {
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     type: THREE.HalfFloatType,
@@ -828,7 +829,8 @@ function createOasisWater(sunDir, renderer) {
       }
     }
 
-    if ((reflFrame++ & 1) !== 0) return;
+    const stepMod = isMobileRt ? 4 : 2;
+    if ((reflFrame++ % stepMod) !== 0) return;
     reflectCam.copy(camera);
     reflectCam.position.y = 2.0 * WATER_LEVEL - camera.position.y;
     camera.getWorldDirection(lookDir);
