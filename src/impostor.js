@@ -381,20 +381,21 @@ export function createOctahedralImpostorMesh(atlas, transforms, colors, sunDir, 
       vec3 L = normalize(uSunDir);
       vec3 V = normalize(cameraPosition - vWorldPos);
 
-      // Height-based root contact AO
-      float hAO = mix(0.32, 1.0, smoothstep(0.05, 0.58, vQuadUv.y));
+      // Soft warm ground-contact AO (never crushed black)
+      float hAO = mix(0.48, 1.0, smoothstep(0.04, 0.52, vQuadUv.y));
       albedo *= hAO;
 
-      // Dynamic golden-hour lighting (matte-waxy foliage, no plastic specular!)
+      // Dynamic golden-hour lighting with warm desert sand bounce + lavender sky fill + amber rim
       float ndl = max(dot(N, L), 0.0);
       float wrapL = clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
-      vec3 sunCol = vec3(1.0, 0.79, 0.48) * 1.45;
-      vec3 hemiCol = mix(vec3(0.28, 0.18, 0.14), vec3(0.56, 0.47, 0.62), N.y * 0.5 + 0.5) * 0.68;
+      vec3 sunCol = vec3(1.0, 0.82, 0.52) * 1.52;
+      vec3 hemiCol = mix(vec3(0.58, 0.42, 0.26), vec3(0.70, 0.60, 0.72), N.y * 0.5 + 0.5) * 0.94;
 
-      float backL = pow(clamp(dot(V, -L), 0.0, 1.0), 3.2) * smoothstep(0.22, 0.92, wrapL);
-      vec3 sss = uSssColor * albedo * backL * uSssStrength * hAO;
+      float backL = pow(clamp(dot(V, -L), 0.0, 1.0), 2.4) * smoothstep(0.18, 0.92, wrapL);
+      float rimL  = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 2.6) * smoothstep(0.25, 0.90, wrapL);
+      vec3 sss = uSssColor * albedo * (backL * 1.25 + rimL * 0.45) * uSssStrength * hAO;
 
-      vec3 lit = albedo * (hemiCol + sunCol * (ndl * 0.82 + wrapL * 0.18)) + sss;
+      vec3 lit = albedo * (hemiCol + sunCol * (ndl * 0.72 + wrapL * 0.28)) + sss;
 
       // Match scene linear fog
       float dist = length(cameraPosition - vWorldPos);

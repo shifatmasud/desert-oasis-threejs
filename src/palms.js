@@ -7,8 +7,8 @@ function createPalmGrove(sunDir, renderer) {
   const windUniforms = {
     uTime: { value: 0 },
     uSunDir: { value: sunDir.clone() },
-    uSssColor: { value: new THREE.Color('#d8b03e') },
-    uSssStrength: { value: 0.96 },
+    uSssColor: { value: new THREE.Color('#ebd058') },
+    uSssStrength: { value: 1.42 },
     uWindAmp: { value: 0.16 },
   };
 
@@ -17,9 +17,9 @@ function createPalmGrove(sunDir, renderer) {
     vertexColors: true,
     normalScale: new THREE.Vector2(0.35, 0.35),
     side: THREE.DoubleSide,
-    roughness: 0.86,
+    roughness: 0.80,
     metalness: 0.0,
-    envMapIntensity: 0.18,
+    envMapIntensity: 0.28,
   });
   frondMaterial.customProgramCacheKey = () => 'oasis-instanced-frond-sss-v52';
   frondMaterial.onBeforeCompile = (shader) => {
@@ -70,9 +70,12 @@ function createPalmGrove(sunDir, renderer) {
           float tipMask = smoothstep(0.12, 0.96, vLeafUv.y);
           float edgeMask = smoothstep(0.15, 0.48, abs(vLeafUv.x - 0.5));
           float sss = (backScatter * 0.85 + rimFactor * smoothstep(0.35, 0.92, sunWrap) * 0.42) * (tipMask * 0.70 + edgeMask * 0.35) * uSssStrength;
-          float crownAO = smoothstep(0.04, 0.42, vLeafUv.y);
-          diffuseColor.rgb *= mix(0.55, 1.0, crownAO);
-          totalEmissiveRadiance += uSssColor * diffuseColor.rgb * sss * 1.05 * crownAO;
+          float crownAO = smoothstep(0.04, 0.40, vLeafUv.y);
+          diffuseColor.rgb *= mix(0.68, 1.0, crownAO);
+          // Warm golden desert sand bounce from below + backlit chartreuse translucency + amber rim
+          float sandBounce = clamp(0.55 - n.y * 0.45, 0.0, 1.0);
+          totalEmissiveRadiance += diffuseColor.rgb * vec3(0.42, 0.34, 0.16) * (0.28 + sandBounce * 0.45) * crownAO;
+          totalEmissiveRadiance += uSssColor * diffuseColor.rgb * (sss * 1.35 + rimFactor * 0.34) * crownAO;
         }
       `)
       .replace('#include <lights_fragment_end>', /* glsl */ `
@@ -86,9 +89,9 @@ function createPalmGrove(sunDir, renderer) {
     map: REAL_SCANS.barkDiff,
     normalMap: REAL_SCANS.barkNor,
     normalScale: new THREE.Vector2(3.3, 3.3),
-    color: new THREE.Color('#86583a'),
-    emissive: new THREE.Color('#281509'),
-    emissiveIntensity: 0.14,
+    color: new THREE.Color('#a47452'),
+    emissive: new THREE.Color('#442614'),
+    emissiveIntensity: 0.28,
     roughness: 0.86,
   });
   trunkMat.customProgramCacheKey = () => 'oasis-bark-sunrim-v8';
@@ -106,7 +109,7 @@ function createPalmGrove(sunDir, renderer) {
         float ringBand = 0.62 + 0.38 * sin(vBarkWorldPos.y * 24.0 + sin(vBarkWorldPos.x * 6.0) * 0.9);
         diffuseColor.rgb *= ringBand;
         float bTightRim = pow(1.0 - clamp(dot(bN, bV), 0.0, 1.0), 2.5) * smoothstep(-0.05, 0.70, dot(bN, uSunDir));
-        totalEmissiveRadiance += vec3(0.98, 0.60, 0.26) * bTightRim * 0.85;
+        totalEmissiveRadiance += vec3(0.98, 0.64, 0.30) * bTightRim * 1.05 + diffuseColor.rgb * vec3(0.36, 0.24, 0.14) * 0.26;
       `);
   };
 
@@ -157,9 +160,9 @@ function createPalmGrove(sunDir, renderer) {
     }
 
     const pairs = 22, leafSegs = 2;
-    const colBase = new THREE.Color('#243816');
-    const colMid  = new THREE.Color('#4f6b25');
-    const colTip  = new THREE.Color('#98a23c');
+    const colBase = new THREE.Color('#3a5422');
+    const colMid  = new THREE.Color('#6f8c34');
+    const colTip  = new THREE.Color('#bcc250');
     const tmpCol  = new THREE.Color();
 
     for (let i = 0; i < pairs; i++) {
@@ -314,6 +317,7 @@ function createPalmGrove(sunDir, renderer) {
   const euler = new THREE.Euler(0, 0, 0, 'YXZ');
   const GOLDEN_ANGLE = 2.39996323;
 
+  // Build 100% 3D hero foreground palms; collect mid/far palms for Hemi-Octahedral Impostors
   PALM_SPECS.forEach((spec, idx) => {
     const rng = createRng(4001 + idx * 977);
     const groundY = getTerrainHeight(spec.x, spec.z);
@@ -352,6 +356,17 @@ function createPalmGrove(sunDir, renderer) {
         dummy.updateMatrix();
         frondMatrices.push(dummy.matrix.clone());
       }
+    } else {
+      // Mid/far palm rendered via 2-triangle Hemi-Octahedral Impostor
+      const sc = spec.h / 4.6;
+      const leanYaw = Math.atan2(spec.arcX, spec.arcZ);
+      dummy.position.set(spec.x, groundY, spec.z);
+      dummy.rotation.set(0, leanYaw, 0);
+      dummy.scale.setScalar(sc);
+      dummy.updateMatrix();
+      impostorMatrices.push(dummy.matrix.clone());
+      const shade = 0.88 + rng() * 0.20;
+      impostorColors.push(new THREE.Color(shade, shade * 0.98, shade * 0.94));
     }
   });
 
@@ -362,6 +377,56 @@ function createPalmGrove(sunDir, renderer) {
     frondInst.castShadow = true;
     frondInst.receiveShadow = true;
     group.add(frondInst);
+  }
+
+  // Bake 1 representative 3D palm tree into a 6x6 (512x512) Hemi-Octahedral Impostor Atlas for all mid/far palms
+  if (renderer && impostorMatrices.length > 0) {
+    const protoGroup = new THREE.Group();
+    const protoSpec = { x: 0, z: 0, h: 4.6, arcX: 0.0, arcZ: 0.95, baseR: 0.23, topR: 0.11, frondScale: 0.70, count: 20 };
+    const { geo: pTrunkGeo, topPoint: pTop, topTangent: pTan } = buildTrunkGeometry(protoSpec, 0);
+    const bakeTrunkMat = new THREE.MeshLambertMaterial({ map: REAL_SCANS.barkDiff, color: new THREE.Color('#7a5034') });
+    const bakeFrondMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    protoGroup.add(new THREE.Mesh(pTrunkGeo, bakeTrunkMat));
+    const pBulbGeo = new THREE.SphereGeometry(protoSpec.topR * 2.05, 8, 6);
+    pBulbGeo.scale(1.0, 1.45, 1.0);
+    const pBulb = new THREE.Mesh(pBulbGeo, bakeTrunkMat);
+    pBulb.position.copy(pTop).addScaledVector(pTan, 0.08);
+    protoGroup.add(pBulb);
+
+    alignQuat.setFromUnitVectors(new THREE.Vector3(0, 1, 0), pTan);
+    const pRng = createRng(77123);
+    const pMats = [];
+    for (let k = 0; k < protoSpec.count; k++) {
+      const frac = k / (protoSpec.count - 1);
+      const yaw = k * GOLDEN_ANGLE + (pRng() - 0.5) * 0.14;
+      const pitch = THREE.MathUtils.lerp(-0.96, 0.42, Math.pow(frac, 0.85)) + (pRng() - 0.5) * 0.14;
+      const roll = (pRng() - 0.5) * 0.32;
+      const yOff = THREE.MathUtils.lerp(0.36, -0.14, frac);
+      const stageScale = frac < 0.22 ? THREE.MathUtils.lerp(0.62, 0.92, frac / 0.22) : THREE.MathUtils.lerp(1.06, 0.94, (frac - 0.22) / 0.78);
+      euler.set(pitch, yaw, roll);
+      localQuat.setFromEuler(euler);
+      dummy.position.copy(pTop).addScaledVector(pTan, yOff);
+      dummy.quaternion.copy(alignQuat).multiply(localQuat);
+      dummy.scale.setScalar(protoSpec.frondScale * stageScale);
+      dummy.updateMatrix();
+      pMats.push(dummy.matrix.clone());
+    }
+    const pFrondInst = new THREE.InstancedMesh(frondGeo, bakeFrondMat, pMats.length);
+    pMats.forEach((m, i) => pFrondInst.setMatrixAt(i, m));
+    pFrondInst.instanceMatrix.needsUpdate = true;
+    protoGroup.add(pFrondInst);
+
+    const palmAtlas = bakeHemiOctahedralImpostor(renderer, protoGroup, { gridSize: 6, atlasSize: 1024, padding: 1.06 });
+    const palmImpostors = createOctahedralImpostorMesh(palmAtlas, impostorMatrices, impostorColors, sunDir, {
+      sssColor: '#d8b03e',
+      sssStrength: 0.55,
+      alphaCutoff: 0.34,
+      castShadow: true,
+    });
+    group.add(palmImpostors);
+    impostorUniformsList.push(palmImpostors.userData.impostorUniforms);
+
+    pTrunkGeo.dispose(); pBulbGeo.dispose(); bakeTrunkMat.dispose(); bakeFrondMat.dispose();
   }
 
   return {
