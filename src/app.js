@@ -245,16 +245,11 @@ function OasisApp() {
     scene.add(palms.group);
     windRef.current = palms.windUniforms;
 
-    loadReal3DPlantGeometries().then((realGeos) => {
-      if (disposed) return;
-      const foliage = createOasisFoliage(realGeos, renderer);
-      impostorUniformsRef.current.push(...(foliage.impostorUniformsList || []));
-      scene.add(foliage.group);
-      water.setReflectExclude(foliage.group);
-      renderer.shadowMap.needsUpdate = true;
-    });
-
     const water = createOasisWater(SUN_DIRECTION, renderer);
+    const foliage = createOasisFoliage(null, renderer, palms.windUniforms);
+    scene.add(foliage.group);
+    water.setReflectExclude(foliage.group);
+    renderer.shadowMap.needsUpdate = true;
 
     const moteCount = 240;
     const motePos = new Float32Array(moteCount * 3);
@@ -457,7 +452,6 @@ function OasisApp() {
 
           col *= 1.0 - dot(vUv - 0.5, vUv - 0.5) * 0.24;
           col *= 1.42;
-          // Stephen Hill ACES RRT+ODT fitted matrix (gokayfem/glsl-studies 02_dune_sea.glsl)
           const mat3 acesM1 = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
           const mat3 acesM2 = mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
           vec3 av = acesM1 * col;
@@ -514,6 +508,7 @@ function OasisApp() {
         const rect = renderer.domElement.getBoundingClientRect();
         handleWakeTrail(rect.left + (nx * 0.5 + 0.5) * rect.width, rect.top + (-ny * 0.5 + 0.5) * rect.height, true);
       },
+      setCamera: (px, py, pz, tx, ty, tz) => { camera.position.set(px, py, pz); controls.target.set(tx, ty, tz); camera.lookAt(tx, ty, tz); controls.update(); },
       getStats: () => ({
         calls: lastMainCalls,
         triangles: lastMainTris,
