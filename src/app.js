@@ -219,7 +219,7 @@ function OasisApp() {
     controls.update();
     controlsRef.current = controls;
 
-    scene.add(new THREE.HemisphereLight('#b698c6', '#724934', 0.56));
+    scene.add(new THREE.HemisphereLight('#d8b4d8', '#c88d56', 0.98));
 
     const sunLight = new THREE.DirectionalLight('#ffc97a', 4.25);
     sunLight.position.copy(SUN_DIRECTION).multiplyScalar(68);
@@ -233,7 +233,7 @@ function OasisApp() {
     scene.add(sunLight);
     scene.add(sunLight.target);
 
-    const bounceLight = new THREE.DirectionalLight('#f4cf96', 0.28);
+    const bounceLight = new THREE.DirectionalLight('#f6c98e', 0.58);
     bounceLight.position.set(14, 6, 22);
     scene.add(bounceLight);
 
@@ -383,8 +383,8 @@ function OasisApp() {
               float diff = centerDepth - sDepth;
               occ += smoothstep(0.04, 0.45, diff) * smoothstep(2.2, 0.2, abs(diff));
             }
-            float ssao = 1.0 - clamp((occ * 0.25) * 0.84, 0.0, 0.65);
-            baseCol *= mix(vec3(0.58, 0.46, 0.62), vec3(1.0), ssao);
+            float ssao = 1.0 - clamp((occ * 0.25) * 0.46, 0.0, 0.36);
+            baseCol *= mix(vec3(0.76, 0.66, 0.72), vec3(1.0), ssao);
           }
 
           if (centerDepth < 145.0) {
@@ -417,7 +417,7 @@ function OasisApp() {
               macroShadow = max(macroShadow, hit * (1.0 - t * 0.52));
             }
             float totalSSShadow = clamp(max(microShadow * 0.92, macroShadow * 0.68), 0.0, 1.0) * farFade;
-            baseCol *= mix(vec3(1.0), vec3(0.46, 0.36, 0.48), totalSSShadow * 0.72);
+            baseCol *= mix(vec3(1.0), vec3(0.68, 0.56, 0.60), totalSSShadow * 0.40);
           }
 
           vec2 sunPos = uSunScreenPos;
@@ -460,9 +460,9 @@ function OasisApp() {
           col = (col * (2.45 * col + 0.035)) / (col * (2.38 * col + 0.58) + 0.14);
           col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
           float luma = dot(col, vec3(0.299, 0.587, 0.114));
-          vec3 shadowHarm    = vec3(0.16, 0.11, 0.17);
-          vec3 highlightHarm = vec3(1.02, 0.96, 0.90);
-          col = mix(max(col, shadowHarm * 0.24), col, smoothstep(0.0, 0.26, luma));
+          vec3 shadowHarm    = vec3(0.24, 0.19, 0.20);
+          vec3 highlightHarm = vec3(1.03, 0.97, 0.90);
+          col = mix(max(col, shadowHarm * 0.32), col, smoothstep(0.0, 0.28, luma));
           col *= mix(vec3(0.96, 0.94, 1.02), highlightHarm, smoothstep(0.26, 0.84, luma));
           float newLuma = dot(col, vec3(0.299, 0.587, 0.114));
           col = mix(vec3(newLuma), col, 0.91);
@@ -521,7 +521,7 @@ function OasisApp() {
     function triggerClickRipple(clientX, clientY) {
       const hit = intersectWater(clientX, clientY);
       if (!hit || hit.x === null) return;
-      water.addDropWorld(hit.x, hit.z, 0.048, -0.22);
+      water.addDropWorld(hit.x, hit.z, 0.024, -0.15);
       water.spawnSpray(hit.x, hit.z, 72, 1.05);
       audioEngine.triggerWaterDrop(hit.nx, 0.9);
     }
@@ -544,7 +544,7 @@ function OasisApp() {
         if (nowMs - lastWakeMs > 18 && moveDist > 0.04) {
           const prevX = lastHitX, prevZ = lastHitZ;
           lastWakeMs = nowMs; lastHitX = hit.x; lastHitZ = hit.z;
-          water.addWakeWorld(prevX, prevZ, hit.x, hit.z, isTouch ? -0.105 : -0.085);
+          water.addWakeWorld(prevX, prevZ, hit.x, hit.z, isTouch ? -0.068 : -0.052);
           if (speed > 0.08) water.spawnSpray(hit.x, hit.z, 12, 0.52 + speed * 0.48, vx / moveDist, vz / moveDist);
         }
       } else {

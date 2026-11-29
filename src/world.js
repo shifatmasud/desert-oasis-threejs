@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { WATER_LEVEL, SUN_DIRECTION, clamp, smoothstep, REAL_SCANS, REAL_DEM_TEX, getTerrainHeight, getBasinSignedDistance } from './assets.js';
-import { GPGPUWater } from './gpgpuWater.js';
+import { GPGPUWater, CausticsGenerator } from './gpgpuWater.js';
 
 function createSkyDome(sunDir) {
   const vertexShader = /* glsl */ `
@@ -114,10 +114,10 @@ function createDesertTerrain(sunDir) {
   geometry.computeVertexNormals();
 
   const colors = new Float32Array(pos.count * 3);
-  const colSubmerged = new THREE.Color('#b8ac98');
-  const colWetShore  = new THREE.Color('#b6a596');
-  const colMidSlope  = new THREE.Color('#eec484');
-  const colSunCrest  = new THREE.Color('#fad69a');
+  const colSubmerged = new THREE.Color('#c8a674');
+  const colWetShore  = new THREE.Color('#c09260');
+  const colMidSlope  = new THREE.Color('#efc482');
+  const colSunCrest  = new THREE.Color('#fbd89c');
   const tmp = new THREE.Color();
 
   for (let i = 0; i < pos.count; i++) {
@@ -260,12 +260,13 @@ function createDesertTerrain(sunDir) {
           float gMicroX = (sNoise(vTerrainWorldPos.xz * 26.0) - 0.5) * 0.09 * grainFade;
           float gMicroZ = (sNoise(vTerrainWorldPos.xz * 26.0 + vec2(17.3, 9.1)) - 0.5) * 0.09 * grainFade;
           float wWarp = sNoise(vTerrainWorldPos.xz * 0.18) * 2.6;
-          float fineRip = sin(vTerrainWorldPos.z * 7.8 - vTerrainWorldPos.x * 2.6 + wWarp * 1.4) * 0.032 * nearFade * (0.40 + 0.60 * sNoise(vTerrainWorldPos.xz * 0.14));
-          vec2 dUvA = vTerrainWorldPos.xz * 0.24;
-          vec2 dUvB = (mat2(0.866, -0.500, 0.500, 0.866) * vTerrainWorldPos.xz) * 0.18 + vec2(5.2, 1.4);
+          float closeRipFade = 1.0 - smoothstep(6.0, 26.0, camDist);
+          float fineRip = sin(vTerrainWorldPos.z * 9.5 - vTerrainWorldPos.x * 3.2 + wWarp * 1.6) * 0.012 * closeRipFade * (0.40 + 0.60 * sNoise(vTerrainWorldPos.xz * 0.14));
+          vec2 dUvA = vTerrainWorldPos.xz * 0.28;
+          vec2 dUvB = (mat2(0.866, -0.500, 0.500, 0.866) * vTerrainWorldPos.xz) * 0.22 + vec2(5.2, 1.4);
           vec3 duneRipN = mix(texture2D(uDuneRippleNor, dUvA).xyz, texture2D(uDuneRippleNor, dUvB).xyz, sMix) * 2.0 - 1.0;
-          float duneRipMask = smoothstep(-6.0, -14.0, vTerrainWorldPos.z) * smoothstep(0.12, 0.85, vTerrainWorldPos.y);
-          vec2 totalPert = demSlope * 0.68 + duneRipN.xy * 0.11 * duneRipMask + vec2(fineRip * 0.28 + gMicroX, fineRip + gMicroZ) + sandN.xy * 0.16 * grainFade;
+          float duneRipMask = smoothstep(-6.0, -14.0, vTerrainWorldPos.z) * smoothstep(0.12, 0.85, vTerrainWorldPos.y) * (1.0 - smoothstep(18.0, 56.0, camDist));
+          vec2 totalPert = demSlope * 0.52 + duneRipN.xy * 0.035 * duneRipMask + vec2(fineRip * 0.28 + gMicroX * 0.7, fineRip + gMicroZ * 0.7) + sandN.xy * 0.12 * grainFade;
 
           vec3 viewPerturb = (viewMatrix * vec4(totalPert.x, 0.0, totalPert.y, 0.0)).xyz;
           normal = normalize(normal + viewPerturb);
@@ -281,15 +282,16 @@ function createDesertTerrain(sunDir) {
           float totalDuneShadow = clamp(slipMask * duneMask, 0.0, 1.0);
 
           float shadowGrad = clamp(ndl * 1.9 + 0.50, 0.0, 1.0);
-          vec3 duneShadowCol = diffuseColor.rgb * mix(vec3(0.20, 0.14, 0.15), vec3(0.38, 0.27, 0.26), shadowGrad);
-          reflectedLight.directDiffuse *= mix(1.0, 0.05, totalDuneShadow);
-          reflectedLight.indirectDiffuse = mix(reflectedLight.indirectDiffuse, duneShadowCol, totalDuneShadow * 0.90);
+          // Warm dusty rose-taupe dune slip-face shadows matching golden-hour sky bounce
+          vec3 duneShadowCol = diffuseColor.rgb * mix(vec3(0.34, 0.23, 0.25), vec3(0.52, 0.37, 0.36), shadowGrad);
+          reflectedLight.directDiffuse *= mix(1.0, 0.08, totalDuneShadow);
+          reflectedLight.indirectDiffuse = mix(reflectedLight.indirectDiffuse, duneShadowCol, totalDuneShadow * 0.86);
 
           float crestSun = smoothstep(0.35, 0.82, ndl) * duneMask;
           reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.20, 0.14, 0.06) * crestSun;
 
           float fgSunBeach = smoothstep(6.0, 12.5, vTerrainWorldPos.z) * smoothstep(0.04, 0.30, vTerrainWorldPos.y);
-          reflectedLight.directDiffuse *= (1.0 + fgSunBeach * 0.64);
+          reflectedLight.directDiffuse *= (1.0 + fgSunBeach * 0.18);
 
           float glintNoise = sHash(floor(vTerrainWorldPos.xz * 32.0));
           float sparkle = step(0.990, glintNoise) * smoothstep(0.25, 0.7, ndl) * (1.0 - smoothstep(10.0, 52.0, length(cameraPosition - vTerrainWorldPos)));
@@ -301,16 +303,17 @@ function createDesertTerrain(sunDir) {
           float dampBand = pow(1.0 - smoothstep(-0.02, 0.24, wetY), 1.35) * smoothstep(-0.40, -0.02, vTerrainWorldPos.y) * pondProx;
           vec3 vDir = normalize(cameraPosition - vTerrainWorldPos);
           float wetFresnel = 0.10 + 0.55 * pow(1.0 - clamp(dot(vec3(0.0, 1.0, 0.0), vDir), 0.0, 1.0), 2.8);
-          reflectedLight.directDiffuse *= (1.0 - dampBand * 0.48);
+          // Warm glossy damp-amber sand collar instead of chalky grey-beige
+          reflectedLight.directDiffuse *= (1.0 - dampBand * 0.34);
           reflectedLight.indirectDiffuse = mix(
-            reflectedLight.indirectDiffuse * (1.0 - dampBand * 0.28),
-            vec3(0.28, 0.27, 0.28),
-            dampBand * (0.24 + wetFresnel * 0.32)
+            reflectedLight.indirectDiffuse * (1.0 - dampBand * 0.18),
+            vec3(0.44, 0.30, 0.20),
+            dampBand * (0.22 + wetFresnel * 0.28)
           );
 
           float dryBeachSun = smoothstep(0.06, 0.20, wetY) * smoothstep(5.0, 9.8, vTerrainWorldPos.z);
-          reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.68, 0.42, 0.12) * dryBeachSun;
-          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.18, 0.11, 0.04) * dryBeachSun;
+          reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.26, 0.16, 0.05) * dryBeachSun;
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.12, 0.08, 0.03) * dryBeachSun;
 
           float fgMask = smoothstep(9.2, 11.2, vTerrainWorldPos.z) * (1.0 - smoothstep(17.8, 19.8, vTerrainWorldPos.z));
           float rightBeach = smoothstep(6.4, 10.5, vTerrainWorldPos.x) * smoothstep(-1.0, 4.5, vTerrainWorldPos.z) * (1.0 - smoothstep(9.5, 13.0, vTerrainWorldPos.z));
@@ -332,7 +335,7 @@ function createDesertTerrain(sunDir) {
       .replace('#include <fog_fragment>', /* glsl */ `
         #include <fog_fragment>
         float dist = length(cameraPosition - vTerrainWorldPos);
-        float aerial = smoothstep(95.0, 220.0, dist) * 0.04;
+        float aerial = smoothstep(34.0, 155.0, dist) * 0.24;
         gl_FragColor.rgb = mix(gl_FragColor.rgb, uHazeColor, aerial);
       `);
   };
@@ -357,6 +360,7 @@ function createOasisWater(sunDir, renderer) {
   geometry.setAttribute('aDepth', new THREE.BufferAttribute(depths, 1));
 
   const gpgpu = renderer ? new GPGPUWater(renderer, 128) : null;
+  const causticsGen = renderer ? new CausticsGenerator(new THREE.PlaneGeometry(2, 2, 128, 128), 512) : null;
 
   const reflectTarget = new THREE.WebGLRenderTarget(384, 216, {
     minFilter: THREE.LinearFilter,
@@ -381,7 +385,7 @@ function createOasisWater(sunDir, renderer) {
       vec4 sim = texture(uWaterSim, uv);
       float amb = sin(p.x * 0.9 + uTime * 0.95) * 0.004 + cos(p.z * 1.2 - uTime * 0.8) * 0.004;
       // Physical vertex deformation driven directly by GPGPU ping-pong wave height (sim.r)
-      p.y += (sim.r * 0.68 + amb) * waveMask;
+      p.y += (sim.r * 0.36 + amb) * waveMask;
       vec4 worldPos = modelMatrix * vec4(p, 1.0);
       vWorldPos = worldPos.xyz;
       vClipPos = projectionMatrix * viewMatrix * worldPos;
@@ -392,6 +396,7 @@ function createOasisWater(sunDir, renderer) {
   const fragmentShader = /* glsl */ `
     precision highp float;
     uniform sampler2D uWaterSim;
+    uniform sampler2D uCausticsMap;
     uniform sampler2D uReflectionMap;
     uniform sampler2D uSandDiff;
     uniform sampler2D uDuneRippleNor;
@@ -434,27 +439,42 @@ function createOasisWater(sunDir, renderer) {
       // Sample GPGPU ping-pong height & packed normals (.ba) + subtle ambient breeze ripples
       vec4 sim = texture(uWaterSim, vSimUv);
       vec3 ambN = getAmbientNormal(vWorldPos.xz, uTime);
-      vec2 simN = clamp(sim.ba * 0.58, vec2(-0.48), vec2(0.48));
-      vec3 N = normalize(vec3(ambN.x + simN.x, 1.0, ambN.z + simN.y));
+      vec2 simN = clamp(sim.ba * 0.44, vec2(-0.34), vec2(0.34));
+      vec3 N = normalize(vec3(ambN.x * 1.15 + simN.x, 1.0, ambN.z * 1.15 + simN.y));
       vec3 V = normalize(cameraPosition - vWorldPos);
       vec3 L = normalize(uSunDir);
 
-      // Refracted sand bed
+      // Refracted sand bed + exact Water-Sim CausticsGenerator sampling
       vec2 refrXZ = vWorldPos.xz + N.xz * depth * 0.38;
       vec3 scanBed = texture(uSandDiff, refrXZ * 0.45).rgb;
       float bedRip = (texture(uDuneRippleNor, refrXZ * 0.22).x - 0.5) * 0.12;
       vec3 wetSandTone = mix(vec3(0.66, 0.55, 0.41), vec3(0.84, 0.74, 0.56), smoothstep(0.02, 0.36, depth));
       vec3 submergedSand = mix(wetSandTone, scanBed * vec3(1.06, 0.96, 0.78), 0.24) + vec3(bedRip * 0.14);
 
-      // 1:1 Reference lagoon depth & color integration
+      // Exact Water-Sim CausticsGenerator with photographic golden-white tint & subtle optical fringe (no neon rainbow or edge bleed)
+      vec3 causLight = normalize(vec3(L.x * 0.35, max(0.78, L.y + 0.52), L.z * 0.35));
+      vec3 refrLight = refract(-causLight, vec3(0.0, 1.0, 0.0), 1.0 / 1.333);
+      vec2 poolXZ = vec2(vSimUv.x * 2.0 - 1.0, 1.0 - vSimUv.y * 2.0);
+      vec2 causticsUv = clamp((poolXZ - refrLight.xz / refrLight.y) * 0.5 + 0.5, vec2(0.02), vec2(0.98));
+      float shift = 0.0008;
+      float cR = texture(uCausticsMap, causticsUv + shift).r;
+      float cG = texture(uCausticsMap, causticsUv).r;
+      float cB = texture(uCausticsMap, causticsUv - shift).r;
+      vec3 rawCaus = max(vec3(0.0), vec3(cR, cG, cB) - 0.205);
+      vec3 causticColor = min(vec3(0.75), rawCaus * 0.72) * vec3(1.0, 0.94, 0.80);
+      float simInner = smoothstep(0.06, 0.14, min(min(vSimUv.x, 1.0 - vSimUv.x), min(vSimUv.y, 1.0 - vSimUv.y)));
+      causticColor *= clamp(1.0 - depth * 0.24, 0.0, 1.0) * smoothstep(0.10, 0.32, depth) * simInner;
+      submergedSand += causticColor;
+
+      // Deep oasis lagoon with lifted luminous turquoise-teal color matching golden-hour scene
       float backLeftBay = smoothstep(3.2, -7.8, vWorldPos.x) * smoothstep(5.5, -5.2, vWorldPos.z);
       float farBankShade = smoothstep(0.5, -6.5, vWorldPos.z);
-      float optDepth = depth * (1.55 + backLeftBay * 1.35 + farBankShade * 0.65);
-      vec3 transmittance = exp(-optDepth * vec3(2.45, 0.62, 0.58));
-      vec3 shallowAqua = vec3(0.24, 0.68, 0.66);
-      vec3 deepTeal = vec3(0.025, 0.24, 0.28);
-      vec3 scatterCol = mix(shallowAqua, deepTeal, clamp(depth * 0.52 + backLeftBay * 0.72 + farBankShade * 0.45, 0.0, 1.0));
-      vec3 waterBody = submergedSand * vec3(0.74, 0.76, 0.74) * transmittance + scatterCol * (1.0 - transmittance);
+      float optDepth = depth * (0.98 + backLeftBay * 0.68 + farBankShade * 0.36);
+      vec3 transmittance = exp(-optDepth * vec3(1.62, 0.40, 0.36));
+      vec3 shallowAqua = vec3(0.34, 0.82, 0.78);
+      vec3 deepTeal = vec3(0.07, 0.44, 0.50);
+      vec3 scatterCol = mix(shallowAqua, deepTeal, clamp(depth * 0.32 + backLeftBay * 0.58 + farBankShade * 0.36, 0.0, 1.0));
+      vec3 waterBody = submergedSand * vec3(0.86, 0.88, 0.84) * transmittance + scatterCol * (1.0 - transmittance);
 
       vec2 ndc = (vClipPos.xy / vClipPos.w) * 0.5 + 0.5;
       vec2 baseUV = vec2(ndc.x, 1.0 - ndc.y) + vec2(N.x * 0.036, N.z * 0.062);
@@ -474,30 +494,30 @@ function createOasisWater(sunDir, renderer) {
       color += vec3(0.28, 0.20, 0.18) * centerBack * 0.42;
 
       vec3 H = normalize(L + V);
-      float spec = pow(max(dot(N, H), 0.0), 96.0);
-      color += vec3(1.0, 0.86, 0.68) * spec * 0.55;
+      float spec = pow(max(dot(N, H), 0.0), 132.0);
+      color += vec3(1.0, 0.88, 0.70) * spec * 0.78;
 
-      // Subtle specular glint along wake crests (no caustics or blotchy foam)
+      // Crisp golden sun-glint along tilted wake wave ridges
       float simSlope = length(simN);
-      color += vec3(0.95, 0.92, 0.86) * smoothstep(0.28, 0.58, simSlope) * smoothstep(0.06, 0.24, depth) * 0.10;
+      color += vec3(1.0, 0.92, 0.78) * smoothstep(0.18, 0.36, simSlope) * smoothstep(0.06, 0.22, depth) * 0.16;
 
       // Delicate wavy translucent lapping ripple on sunlit foreground & right sandy cove
       float frontRightMask = clamp(smoothstep(2.8, 7.6, vWorldPos.z) * 0.85 + smoothstep(4.5, 8.8, vWorldPos.x) * 0.75, 0.0, 1.0);
       float smoothWave = sin(vWorldPos.x * 1.15 + vWorldPos.z * 0.55 + uTime * 0.35) * 0.016
                        + (noise(vWorldPos.xz * 1.9 + vec2(uTime * 0.06, -uTime * 0.04)) - 0.5) * 0.024;
       float waveDepth = depth + smoothWave;
-      float lipLine = smoothstep(0.036, 0.022, waveDepth) * smoothstep(0.010, 0.020, waveDepth);
+      float lipLine = smoothstep(0.044, 0.024, waveDepth) * smoothstep(0.008, 0.020, waveDepth);
       float lipMask = lipLine * frontRightMask;
-      color = mix(color, vec3(0.76, 0.88, 0.88), lipMask * 0.42);
-      color += vec3(0.20, 0.24, 0.24) * lipMask * 0.35;
+      color = mix(color, vec3(0.84, 0.94, 0.94), lipMask * 0.58);
+      color += vec3(0.26, 0.30, 0.30) * lipMask * 0.46;
 
-      // Subtle bank-contact darkening along vegetated left/far shores
-      float bankContact = (1.0 - smoothstep(0.02, 0.38, depth)) * (1.0 - frontRightMask * 0.85);
-      color *= (1.0 - bankContact * 0.42);
+      // Soft warm contact transition along vegetated shores
+      float bankContact = (1.0 - smoothstep(0.02, 0.32, depth)) * (1.0 - frontRightMask * 0.85);
+      color *= (1.0 - bankContact * 0.26);
 
       float organicDepth = max(0.0, waveDepth);
-      float alpha = smoothstep(0.0, 0.055, organicDepth);
-      vec3 linearWater = pow(max(color, vec3(0.0)), vec3(2.2)) * 0.92;
+      float alpha = smoothstep(0.0, 0.028, organicDepth);
+      vec3 linearWater = pow(max(color, vec3(0.0)), vec3(2.2)) * 1.14;
       fragColor = vec4(linearWater, alpha);
     }
   `;
@@ -508,6 +528,7 @@ function createOasisWater(sunDir, renderer) {
     fragmentShader,
     uniforms: {
       uWaterSim: { value: gpgpu ? gpgpu.getTexture() : null },
+      uCausticsMap: { value: causticsGen ? causticsGen.getTexture() : null },
       uReflectionMap: { value: reflectTarget.texture },
       uSandDiff: { value: REAL_SCANS.sandDiff },
       uDuneRippleNor: { value: REAL_SCANS.duneRippleNor },
@@ -581,20 +602,20 @@ function createOasisWater(sunDir, renderer) {
     return [clamp(u, 0.04, 0.96), clamp(v, 0.04, 0.96)];
   }
 
-  function addDropWorld(wx, wz, radius = 0.042, strength = -0.18) {
+  function addDropWorld(wx, wz, radius = 0.022, strength = -0.14) {
     if (!gpgpu) return;
     const [u, v] = worldToSimUv(wx, wz);
     gpgpu.addDrop(u, v, radius, strength);
   }
 
-  function addWakeWorld(x0, z0, x1, z1, strength = -0.085) {
+  function addWakeWorld(x0, z0, x1, z1, strength = -0.055) {
     if (!gpgpu) return;
     const dist = Math.hypot(x1 - x0, z1 - z0);
-    const steps = Math.max(1, Math.min(6, Math.ceil(dist / 0.28)));
+    const steps = Math.max(1, Math.min(8, Math.ceil(dist / 0.18)));
     for (let i = 1; i <= steps; i++) {
       const t = i / steps;
       const [u, v] = worldToSimUv(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t);
-      gpgpu.addDrop(u, v, 0.030, strength);
+      gpgpu.addDrop(u, v, 0.015, strength);
     }
   }
 
@@ -643,11 +664,16 @@ function createOasisWater(sunDir, renderer) {
   }
 
   // Seed 2 gentle initial ambient ripples on boot
+  const causLightVec = new THREE.Vector3();
   if (gpgpu) {
-    addDropWorld(-1.8, 1.2, 0.045, -0.028);
-    addDropWorld(2.2, 3.0, 0.040, -0.022);
+    addDropWorld(-1.8, 1.2, 0.022, -0.020);
+    addDropWorld(2.2, 3.0, 0.020, -0.016);
     for (let s = 0; s < 6; s++) gpgpu.step();
     gpgpu.updateNormals();
+    if (causticsGen) {
+      causLightVec.set(sunDir.x * 0.35, Math.max(0.78, sunDir.y + 0.52), sunDir.z * 0.35).normalize();
+      causticsGen.update(renderer, gpgpu.getTexture(), causLightVec);
+    }
   }
 
   const lookDir = new THREE.Vector3();
@@ -659,11 +685,17 @@ function createOasisWater(sunDir, renderer) {
     material.uniforms.uTime.value += dt;
     updateSpray(dt);
 
-    // Advance GPGPU ping-pong wave equation + normals
+    // Advance GPGPU ping-pong wave equation + normals + exact Water-Sim caustics
     if (gpgpu) {
       gpgpu.step();
       gpgpu.updateNormals();
       material.uniforms.uWaterSim.value = gpgpu.getTexture();
+      if (causticsGen) {
+        const sd = material.uniforms.uSunDir.value;
+        causLightVec.set(sd.x * 0.35, Math.max(0.78, sd.y + 0.52), sd.z * 0.35).normalize();
+        causticsGen.update(rend, gpgpu.getTexture(), causLightVec);
+        material.uniforms.uCausticsMap.value = causticsGen.getTexture();
+      }
     }
 
     if ((reflFrame++ & 1) !== 0) return;
@@ -695,7 +727,7 @@ function createOasisWater(sunDir, renderer) {
     addDropWorld,
     addWakeWorld,
     setReflectExclude: (obj) => { reflectExclude = obj; },
-    dispose: () => { if (gpgpu) gpgpu.dispose(); reflectTarget.dispose(); },
+    dispose: () => { if (gpgpu) gpgpu.dispose(); if (causticsGen) causticsGen.dispose(); reflectTarget.dispose(); },
   };
 }
 
