@@ -1,18 +1,39 @@
 import * as THREE from 'three';
 import { SUN_DIRECTION, getTerrainHeight, getBasinSignedDistance, createRng } from './assets.js';
 
-function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms) {
-  mat.customProgramCacheKey = () => 'oasis-3d-bot-sss-v65';
+// =========================================================================
+// 100% REAL 3D BOTANICAL OASIS UNDERSTORY (REAL-LIFE CANOPY STUDY v2)
+// Every bush, fern, agave, hibiscus cluster, and French lavender clump is
+// sculpted 3D GPU-instanced geometry grounded into the sand, with:
+//   - Branching woody shrubs + 82 layered ovate 3D leaves + low skirt foliage
+//   - Lush Boston/sword ferns with 3D rachis & 30-deg V-tilted overlapping pinnae
+//   - Ruffled 5-petal hibiscus blooms emerging at sunlit outer branch tips
+//   - Solid cylindrical French lavender spikes + crown bracts + sage stems
+//   - Fleshy glaucous blue-green desert agave rosettes with dark spines
+//   - Blended canopy-dome normals, soft interior AO, golden-hour SSS & cuticle sheen
+// =========================================================================
+
+function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms, canopyBlend = 0.36, specBoost = 0.44) {
+  mat.customProgramCacheKey = () => `oasis-3d-bot-sss-v71-${canopyBlend.toFixed(2)}-${specBoost.toFixed(2)}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = { value: sunDirVec.clone() };
     shader.uniforms.uSssCol = { value: new THREE.Color(sssHex) };
     shader.uniforms.uSssAmt = { value: strength };
+    shader.uniforms.uCanopyBlend = { value: canopyBlend };
+    shader.uniforms.uSpecBoost = { value: specBoost };
     shader.uniforms.uTime = windUniforms.uTime;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying vec3 vBotWorldPos;\nvarying vec3 vBotWorldNorm;\nvarying float vBotLocalY;')
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uCanopyBlend;\nvarying vec3 vBotWorldPos;\nvarying vec3 vBotWorldNorm;\nvarying vec3 vBotLocalPos;')
+      .replace('#include <beginnormal_vertex>', /* glsl */ `
+        #include <beginnormal_vertex>
+        // Blend sharp per-leaf normal with smooth outward canopy-dome normal
+        // so shrub crowns catch golden-hour light as cohesive natural volumes
+        vec3 canopyDir = normalize(position - vec3(0.0, 0.16, 0.0) + vec3(0.0, 0.001, 0.0));
+        objectNormal = normalize(mix(objectNormal, canopyDir, uCanopyBlend));
+      `)
       .replace('#include <begin_vertex>', /* glsl */ `
         #include <begin_vertex>
-        vBotLocalY = clamp(position.y, 0.0, 1.8);
+        vBotLocalPos = position;
         vec3 instOrigin = vec3(0.0);
         #ifdef USE_INSTANCING
           instOrigin = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
@@ -20,9 +41,9 @@ function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms) {
           instOrigin = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
         #endif
         float bPhase = dot(instOrigin.xz, vec2(0.85, 0.65));
-        float sway = smoothstep(0.06, 1.15, position.y);
-        transformed.x += sin(uTime * 1.45 + bPhase) * 0.042 * sway;
-        transformed.z += cos(uTime * 1.15 + bPhase * 1.3) * 0.032 * sway;
+        float sway = smoothstep(0.04, 1.05, max(0.0, position.y));
+        transformed.x += sin(uTime * 1.42 + bPhase + position.z * 1.6) * 0.036 * sway;
+        transformed.z += cos(uTime * 1.12 + bPhase * 1.3 + position.x * 1.6) * 0.026 * sway;
       `)
       .replace('#include <worldpos_vertex>', /* glsl */ `
         #include <worldpos_vertex>
@@ -35,80 +56,190 @@ function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms) {
         #endif
       `);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uSunDir;\nuniform vec3 uSssCol;\nuniform float uSssAmt;\nvarying vec3 vBotWorldPos;\nvarying vec3 vBotWorldNorm;\nvarying float vBotLocalY;')
+      .replace('#include <common>', '#include <common>\nuniform vec3 uSunDir;\nuniform vec3 uSssCol;\nuniform float uSssAmt;\nuniform float uSpecBoost;\nvarying vec3 vBotWorldPos;\nvarying vec3 vBotWorldNorm;\nvarying vec3 vBotLocalPos;')
       .replace('#include <emissivemap_fragment>', /* glsl */ `
         #include <emissivemap_fragment>
         vec3 bV = normalize(cameraPosition - vBotWorldPos);
         vec3 bN = normalize(vBotWorldNorm) * (gl_FrontFacing ? 1.0 : -1.0);
-        float hAO = mix(0.54, 1.0, smoothstep(0.02, 0.58, vBotLocalY));
-        diffuseColor.rgb *= hAO;
+        // Natural interior-to-exterior canopy AO (soft dark core, luminous outer shoots)
+        float radAO = mix(0.66, 1.0, smoothstep(0.08, 0.56, length(vBotLocalPos - vec3(0.0, 0.14, 0.0))));
+        float hAO   = mix(0.62, 1.0, smoothstep(-0.02, 0.42, vBotLocalPos.y));
+        float canopyAO = mix(hAO, min(hAO, radAO) * 0.40 + radAO * 0.60, 0.60);
+        diffuseColor.rgb *= canopyAO;
+
         float wrapL = clamp(dot(bN, uSunDir) * 0.5 + 0.5, 0.0, 1.0);
-        float backL = pow(clamp(dot(bV, -uSunDir), 0.0, 1.0), 2.1) * smoothstep(0.14, 0.92, wrapL);
-        float rimL  = pow(1.0 - abs(dot(bN, bV)), 2.2) * smoothstep(0.24, 0.95, wrapL);
-        float sandBounce = clamp(0.60 - bN.y * 0.40, 0.0, 1.0);
-        totalEmissiveRadiance += diffuseColor.rgb * vec3(0.46, 0.36, 0.20) * (0.30 + sandBounce * 0.42) * hAO;
-        totalEmissiveRadiance += uSssCol * diffuseColor.rgb * (backL * 1.25 + rimL * 0.62) * uSssAmt * hAO;
+        float backL = pow(clamp(dot(bV, -uSunDir), 0.0, 1.0), 2.1) * smoothstep(0.10, 0.90, wrapL);
+        float rimL  = pow(1.0 - abs(dot(bN, bV)), 2.2) * smoothstep(0.18, 0.94, wrapL);
+        float sandBounce = clamp(0.62 - bN.y * 0.40, 0.0, 1.0);
+        // Warm golden-hour desert sand bounce + backlit leaf translucency
+        totalEmissiveRadiance += diffuseColor.rgb * vec3(0.50, 0.40, 0.22) * (0.28 + sandBounce * 0.42) * canopyAO;
+        totalEmissiveRadiance += uSssCol * diffuseColor.rgb * (backL * 1.25 + rimL * 0.60) * uSssAmt * canopyAO;
       `)
       .replace('#include <lights_fragment_end>', /* glsl */ `
         #include <lights_fragment_end>
-        reflectedLight.directSpecular *= 0.22;
-        reflectedLight.indirectSpecular *= 0.22;
+        reflectedLight.directSpecular *= uSpecBoost;
+        reflectedLight.indirectSpecular *= (uSpecBoost * 0.55);
       `);
   };
 }
 
+// Helper: push a 3D tapered 3-sided stem/branch segment (always visible from every angle)
+function pushBranchSeg(positions, colors, indices, p0, p1, r0, r1, col0, col1) {
+  const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
+  const len = Math.hypot(dx, dy, dz) || 1e-5;
+  const tx = dx / len, ty = dy / len, tz = dz / len;
+  let ux = Math.abs(ty) < 0.9 ? -tz : 1, uy = 0, uz = Math.abs(ty) < 0.9 ? tx : 0;
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  ux /= uLen; uy /= uLen; uz /= uLen;
+  const vx = ty * uz - tz * uy, vy = tz * ux - tx * uz, vz = tx * uy - ty * ux;
+
+  const base = positions.length / 3;
+  const angs = [0, 2.0943951, 4.1887902];
+  for (let i = 0; i < 3; i++) {
+    const ca = Math.cos(angs[i]), sa = Math.sin(angs[i]);
+    const nx = ux * ca + vx * sa, ny = uy * ca + vy * sa, nz = uz * ca + vz * sa;
+    positions.push(p0[0] + nx * r0, p0[1] + ny * r0, p0[2] + nz * r0);
+    colors.push(col0.r, col0.g, col0.b);
+  }
+  for (let i = 0; i < 3; i++) {
+    const ca = Math.cos(angs[i]), sa = Math.sin(angs[i]);
+    const nx = ux * ca + vx * sa, ny = uy * ca + vy * sa, nz = uz * ca + vz * sa;
+    positions.push(p1[0] + nx * r1, p1[1] + ny * r1, p1[2] + nz * r1);
+    colors.push(col1.r, col1.g, col1.b);
+  }
+  for (let i = 0; i < 3; i++) {
+    const n = (i + 1) % 3;
+    indices.push(base + i, base + 3 + i, base + n, base + n, base + 3 + i, base + 3 + n);
+  }
+}
+
+// Helper: push a sculpted 3D ovate leaf (5 verts, 4 tris, V-folded along midrib & gently arched)
+function pushOvateLeaf(positions, colors, indices, origin, yaw, pitch, roll, len, maxW, colBase, colTip) {
+  const cY = Math.cos(yaw), sY = Math.sin(yaw);
+  const cP = Math.cos(pitch), sP = Math.sin(pitch);
+  const cR = Math.cos(roll), sR = Math.sin(roll);
+
+  const fx = sY * cP, fy = sP, fz = cY * cP;
+  const rx = cY, ry = 0, rz = -sY;
+  const ux = -sY * sP, uy = cP, uz = -cY * sP;
+  const r2x = rx * cR + ux * sR, r2y = ry * cR + uy * sR, r2z = rz * cR + uz * sR;
+  const u2x = -rx * sR + ux * cR, u2y = -ry * sR + uy * cR, u2z = -rz * sR + uz * cR;
+
+  const v0 = positions.length / 3;
+  const midT = 0.44;
+  const fold = maxW * 0.25;
+  const archMid = len * 0.06;
+  const archTip = -len * 0.14;
+
+  const ox = origin[0], oy = origin[1], oz = origin[2];
+  positions.push(ox, oy, oz);
+  colors.push(colBase.r * 0.80, colBase.g * 0.80, colBase.b * 0.80);
+
+  const mx = ox + fx * len * midT + u2x * archMid;
+  const my = oy + fy * len * midT + u2y * archMid;
+  const mz = oz + fz * len * midT + u2z * archMid;
+  const mr = (colBase.r + colTip.r) * 0.5, mg = (colBase.g + colTip.g) * 0.5, mb = (colBase.b + colTip.b) * 0.5;
+  positions.push(
+    mx - r2x * maxW + u2x * fold, my - r2y * maxW + u2y * fold, mz - r2z * maxW + u2z * fold,
+    mx - u2x * fold * 0.35,       my - u2y * fold * 0.35,       mz - u2z * fold * 0.35,
+    mx + r2x * maxW + u2x * fold, my + r2y * maxW + u2y * fold, mz + r2z * maxW + u2z * fold
+  );
+  colors.push(
+    mr * 1.06, mg * 1.06, mb * 1.06,
+    mr * 0.88, mg * 0.88, mb * 0.88,
+    mr * 1.06, mg * 1.06, mb * 1.06
+  );
+
+  positions.push(
+    ox + fx * len + u2x * archTip,
+    oy + fy * len + u2y * archTip,
+    oz + fz * len + u2z * archTip
+  );
+  colors.push(colTip.r * 1.08, colTip.g * 1.08, colTip.b * 1.08);
+
+  indices.push(
+    v0, v0 + 1, v0 + 2,
+    v0, v0 + 2, v0 + 3,
+    v0 + 1, v0 + 4, v0 + 2,
+    v0 + 2, v0 + 4, v0 + 3
+  );
+}
+
+// =========================================================================
+// 1. REAL 3D BRANCHING OASIS SHRUB (Hibiscus / Oleander-style woody bush)
+//    7 curving woody stems + 12 low skirt leaves hugging the sand base +
+//    70 layered 3D ovate leaves in whorled/alternate phyllotaxis clusters
+// =========================================================================
 function build3DBroadLeafShrubGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(11207);
-  const colBase = new THREE.Color('#203814');
-  const colMid  = new THREE.Color('#426b26');
-  const colTip  = new THREE.Color('#86a43e');
-  const tmp = new THREE.Color();
+
+  const colBarkBase = new THREE.Color('#3f2f20');
+  const colBarkTip  = new THREE.Color('#5a4e2e');
+  const colDeep     = new THREE.Color('#244418');
+  const colMid      = new THREE.Color('#427026');
+  const colOuter    = new THREE.Color('#669234');
+  const colShoot    = new THREE.Color('#92b642');
+  const tmpBase = new THREE.Color();
+  const tmpTip  = new THREE.Color();
+
   const GOLDEN = 2.39996323;
 
-  const leaves = 18;
-  for (let l = 0; l < leaves; l++) {
-    const frac = l / (leaves - 1);
-    const yaw = l * GOLDEN + (rng() - 0.5) * 0.22;
-    const pitch = THREE.MathUtils.lerp(1.12, 0.28, frac);
-    const len = THREE.MathUtils.lerp(0.55, 0.96, frac) * (0.9 + rng() * 0.2);
-    const maxW = 0.16 + frac * 0.09;
-    const cY = Math.cos(yaw), sY = Math.sin(yaw);
-    const baseY = 0.04 + (1.0 - frac) * 0.14;
-
-    const v0 = positions.length / 3;
-    const segs = 4;
-    for (let s = 0; s <= segs; s++) {
-      const f = s / segs;
-      const d = f * len;
-      const horiz = Math.cos(pitch) * d;
-      const up = baseY + Math.sin(pitch) * d - Math.pow(f, 2.0) * 0.34 * len;
-      const px = sY * horiz, py = up, pz = cY * horiz;
-      const w = maxW * Math.sin(Math.pow(f, 0.72) * Math.PI);
-      const fold = w * 0.26;
-      tmp.copy(colBase).lerp(colMid, Math.min(f * 1.4, 1.0)).lerp(colTip, Math.max(0, (f - 0.48) / 0.52));
-      const sv = 0.90 + rng() * 0.20;
-      const cr = Math.min(1, tmp.r * sv), cg = Math.min(1, tmp.g * sv), cb = Math.min(1, tmp.b * sv);
-
-      if (s < segs) {
-        positions.push(
-          px - cY * w, py + fold, pz + sY * w,
-          px,          py - fold * 0.5, pz,
-          px + cY * w, py + fold, pz - sY * w
-        );
-        colors.push(cr * 1.08, cg * 1.08, cb * 1.08, cr * 0.80, cg * 0.80, cb * 0.80, cr * 1.08, cg * 1.08, cb * 1.08);
-      } else {
-        positions.push(px, py, pz);
-        colors.push(cr * 1.15, cg * 1.15, cb * 1.15);
-      }
-    }
-    for (let s = 0; s < segs - 1; s++) {
-      const r0 = v0 + s * 3, r1 = r0 + 3;
-      indices.push(r0, r1, r0 + 1, r0 + 1, r1, r1 + 1, r0 + 1, r1 + 1, r0 + 2, r0 + 2, r1 + 1, r1 + 2);
-    }
-    const rL = v0 + (segs - 1) * 3, tipV = rL + 3;
-    indices.push(rL, tipV, rL + 1, rL + 1, tipV, rL + 2);
+  // Low sand-hugging skirt leaves around the base (hides woody legs seamlessly)
+  for (let s = 0; s < 12; s++) {
+    const syaw = (s / 12) * Math.PI * 2 + (rng() - 0.5) * 0.35;
+    const rad = 0.10 + rng() * 0.14;
+    pushOvateLeaf(
+      positions, colors, indices,
+      [Math.sin(syaw) * rad, 0.04 + rng() * 0.08, Math.cos(syaw) * rad],
+      syaw, 0.06 + rng() * 0.24, (rng() - 0.5) * 0.45,
+      0.26 + rng() * 0.10, 0.095 + rng() * 0.03, colDeep, colMid
+    );
   }
+
+  const branches = 7;
+  for (let b = 0; b < branches; b++) {
+    const isCenter = b === 0;
+    const bYaw = isCenter ? rng() * Math.PI * 2 : ((b - 1) / (branches - 1)) * Math.PI * 2 + (rng() - 0.5) * 0.42;
+    const spread = isCenter ? 0.14 : 0.42 + (b % 2) * 0.16 + rng() * 0.16;
+    const height = isCenter ? 0.68 + rng() * 0.14 : 0.46 + (b % 3) * 0.10 + rng() * 0.12;
+    const cY = Math.cos(bYaw), sY = Math.sin(bYaw);
+
+    const pts = [
+      [sY * 0.04, -0.16, cY * 0.04],
+      [sY * spread * 0.36, height * 0.34, cY * spread * 0.36],
+      [sY * spread * 0.74, height * 0.72, cY * spread * 0.74],
+      [sY * spread * 1.02, height * 0.96, cY * spread * 1.02],
+    ];
+    const rads = [0.020, 0.014, 0.010, 0.005];
+    for (let s = 0; s < 3; s++) {
+      pushBranchSeg(positions, colors, indices, pts[s], pts[s + 1], rads[s], rads[s + 1], colBarkBase, colBarkTip);
+    }
+
+    const leavesOnBranch = 10;
+    for (let l = 0; l < leavesOnBranch; l++) {
+      const f = 0.24 + (l / (leavesOnBranch - 1)) * 0.76;
+      const segF = f * 3.0;
+      const si = Math.min(2, Math.floor(segF));
+      const lt = segF - si;
+      const ox = THREE.MathUtils.lerp(pts[si][0], pts[si + 1][0], lt);
+      const oy = THREE.MathUtils.lerp(pts[si][1], pts[si + 1][1], lt);
+      const oz = THREE.MathUtils.lerp(pts[si][2], pts[si + 1][2], lt);
+
+      const leafYaw = bYaw + l * GOLDEN + (rng() - 0.5) * 0.45;
+      const leafPitch = THREE.MathUtils.lerp(0.14, 0.58, f) + (rng() - 0.5) * 0.38;
+      const leafRoll = (rng() - 0.5) * 0.55;
+      const leafLen = THREE.MathUtils.lerp(0.30, 0.20, f) * (0.85 + rng() * 0.32);
+      const leafW   = leafLen * (0.35 + rng() * 0.12);
+
+      const sunFactor = Math.min(1.0, Math.max(0.0, (oy / 0.72) * 0.6 + f * 0.4 + (rng() - 0.5) * 0.22));
+      tmpBase.copy(colDeep).lerp(colMid, sunFactor);
+      tmpTip.copy(colMid).lerp(colOuter, sunFactor).lerp(colShoot, Math.max(0, (sunFactor - 0.58) / 0.42));
+
+      pushOvateLeaf(positions, colors, indices, [ox, oy, oz], leafYaw, leafPitch, leafRoll, leafLen, leafW, tmpBase, tmpTip);
+    }
+  }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
@@ -117,57 +248,83 @@ function build3DBroadLeafShrubGeo() {
   return geo;
 }
 
+// =========================================================================
+// 2. REAL 3D BOSTON / SWORD FERN CLUMP (Nephrolepis exaltata)
+//    10 arching fronds in 2 tiers (4 upright young lime-green inner fronds +
+//    6 cascading emerald outer fronds). Each frond has 14 closely-packed,
+//    30-deg V-tilted & pitched oblong pinna pairs so leaflets NEVER collapse
+//    into edge-on hairlines from any camera angle!
+// =========================================================================
 function build3DCompactFernGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(22911);
-  const colCore = new THREE.Color('#244014');
-  const colMid  = new THREE.Color('#4e7828');
-  const colTip  = new THREE.Color('#96b244');
+  const colStem = new THREE.Color('#446b24');
+  const colCore = new THREE.Color('#30581a');
+  const colMid  = new THREE.Color('#5a8e2c');
+  const colTip  = new THREE.Color('#a4c446');
   const tmp = new THREE.Color();
 
-  const fronds = 9;
+  const fronds = 10;
   for (let f = 0; f < fronds; f++) {
-    const yaw = (f / fronds) * Math.PI * 2.0 + (rng() - 0.5) * 0.25;
-    const elev = 0.24 + (f % 3) * 0.14;
-    const fLen = 0.85 + (f % 2) * 0.24 + rng() * 0.16;
+    const isInner = f < 4;
+    const yaw = (isInner ? (f / 4) * Math.PI * 2 + 0.45 : ((f - 4) / 6) * Math.PI * 2) + (rng() - 0.5) * 0.28;
+    const elev = isInner ? 0.62 + rng() * 0.14 : 0.30 + (f % 2) * 0.10 + rng() * 0.08;
+    const fLen = (isInner ? 0.60 : 0.86) + rng() * 0.14;
+    const droop = isInner ? 0.12 : 0.20;
     const cY = Math.cos(yaw), sY = Math.sin(yaw);
 
-    const pairs = 10;
-    let prevRx = 0, prevRy = 0.02, prevRz = 0;
-    for (let i = 0; i < pairs; i++) {
-      const t = 0.10 + (i / (pairs - 1)) * 0.88;
-      const d = t * fLen;
-      const archY = Math.sin(t * Math.PI * 0.76) * (0.34 + elev * 0.40) - Math.pow(t, 2.2) * 0.16;
-      const rx = sY * d, ry = Math.max(0.05, archY), rz = cY * d;
-      const sw = 0.014 * (1.0 - t * 0.55);
-      const sv = positions.length / 3;
-      positions.push(prevRx - cY * sw, prevRy, prevRz + sY * sw, prevRx + cY * sw, prevRy, prevRz - sY * sw, rx, ry, rz);
-      for (let k = 0; k < 3; k++) colors.push(colCore.r * 1.1, colCore.g * 1.1, colCore.b * 1.1);
-      indices.push(sv, sv + 1, sv + 2);
-      prevRx = rx; prevRy = ry; prevRz = rz;
+    const pairs = 14;
+    let prevX = 0, prevY = -0.14, prevZ = 0;
 
-      const env = Math.sin(Math.pow(t, 0.75) * Math.PI);
-      const pLen = 0.05 + env * 0.17;
-      const pW = 0.022 + env * 0.016;
+    for (let i = 0; i < pairs; i++) {
+      const t = 0.06 + (i / (pairs - 1)) * 0.92;
+      const d = t * fLen;
+      const archY = Math.sin(t * Math.PI * 0.74) * (0.28 + elev * 0.48) - Math.pow(t, 2.2) * droop;
+      const rx = sY * d, ry = Math.max(0.02, archY), rz = cY * d;
+
+      const sw0 = 0.013 * (1.0 - t * 0.55);
+      const sw1 = 0.010 * (1.0 - t * 0.65);
+      pushBranchSeg(positions, colors, indices, [prevX, prevY, prevZ], [rx, ry, rz], sw0, sw1, colStem, colMid);
+      prevX = rx; prevY = ry; prevZ = rz;
+
+      // Dense overlapping oblong pinnae with 32-deg upward V-dihedral & twist
+      // so the lush green leaf surface is clearly visible from side & low angles!
+      const env = Math.sin(Math.pow(t, 0.68) * Math.PI);
+      const pLen = 0.048 + env * (isInner ? 0.125 : 0.165);
+      const stepDist = (fLen * 0.92) / (pairs - 1);
+      const pHalfW = Math.min(0.046, stepDist * 0.54) * (0.62 + env * 0.42);
+      const vLift = pLen * 0.32;       // 3D upward V-trough dihedral
+      const bladeTwist = pHalfW * 0.48; // subtle vertical pitch twist so pinna has 3D thickness from side
+
+      const brightLift = isInner ? 1.12 : 1.02;
+      tmp.copy(colCore).lerp(colMid, Math.min(t * 1.25, 1.0)).lerp(colTip, Math.max(0, (t - 0.40) / 0.60));
+      const cr = Math.min(1, tmp.r * brightLift);
+      const cg = Math.min(1, tmp.g * brightLift);
+      const cb = Math.min(1, tmp.b * brightLift);
 
       for (const side of [-1, 1]) {
         const v0 = positions.length / 3;
         const ox = cY * side, oz = -sY * side;
-        const fx = sY * 0.38, fz = cY * 0.38;
-        const tx = rx + (ox + fx) * pLen, ty = ry - 0.012, tz = rz + (oz + fz) * pLen;
-        tmp.copy(colCore).lerp(colMid, Math.min(t * 1.35, 1.0)).lerp(colTip, Math.max(0, (t - 0.48) / 0.52));
-        const cr = tmp.r, cg = tmp.g, cb = tmp.b;
+        const fx = sY * 0.22, fz = cY * 0.22;
+        const dx = ox + fx, dz = oz + fz;
 
         positions.push(
-          rx - sY * pW, ry, rz - cY * pW,
-          rx + sY * pW, ry, rz + cY * pW,
-          tx, ty, tz
+          rx - sY * pHalfW * 0.85, ry - bladeTwist * 0.35,            rz - cY * pHalfW * 0.85,
+          rx + sY * pHalfW * 0.85, ry + bladeTwist * 0.55,            rz + cY * pHalfW * 0.85,
+          rx + dx * pLen * 0.68 - sY * pHalfW * 0.65, ry + vLift * 0.80 - bladeTwist * 0.25, rz + dz * pLen * 0.68 - cY * pHalfW * 0.65,
+          rx + dx * pLen,          ry + vLift * 0.45 + bladeTwist * 0.20, rz + dz * pLen
         );
-        colors.push(cr * 0.88, cg * 0.88, cb * 0.88, cr * 0.92, cg * 0.92, cb * 0.92, cr * 1.16, cg * 1.16, cb * 1.16);
-        indices.push(v0, v0 + 2, v0 + 1);
+        colors.push(
+          cr * 0.84, cg * 0.84, cb * 0.84,
+          cr * 0.90, cg * 0.90, cb * 0.90,
+          cr * 1.06, cg * 1.06, cb * 1.06,
+          cr * 1.15, cg * 1.15, cb * 1.15
+        );
+        indices.push(v0, v0 + 2, v0 + 1, v0 + 1, v0 + 2, v0 + 3);
       }
     }
   }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
@@ -176,79 +333,93 @@ function build3DCompactFernGeo() {
   return geo;
 }
 
+// =========================================================================
+// 3. REAL 3D HIBISCUS FLOWERING CLUSTER (Blooms + Glossy Collar Foliage)
+//    3 wide, overlapping 5-petal ruffled hibiscus cups with protruding
+//    golden stamen columns, nestled directly inside 6 glossy collar leaves
+// =========================================================================
 function build3DFlowerClusterGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(55103);
 
   const bloomOffsets = [
-    [ 0.00, 0.44,  0.00, 0.145, 0.12, 0.0],
-    [-0.19, 0.34,  0.14, 0.125, 0.38, 1.1],
-    [ 0.20, 0.36,  0.10, 0.128, 0.35, 2.3],
-    [-0.14, 0.30, -0.18, 0.118, 0.42, 3.8],
-    [ 0.15, 0.32, -0.15, 0.120, 0.36, 5.1],
+    [ 0.00, 0.40,  0.00, 0.155, 0.20, 0.0],
+    [-0.18, 0.31,  0.14, 0.135, 0.44, 1.3],
+    [ 0.19, 0.33, -0.12, 0.138, 0.40, 3.6],
   ];
 
-  const colInner = new THREE.Color('#6a3430');
-  const colMid   = new THREE.Color('#e6d2c8');
-  const colEdge  = new THREE.Color('#fff8f0');
-  const colStam  = new THREE.Color('#ffd860');
-  const colStem  = new THREE.Color('#3a5c22');
+  const colInner = new THREE.Color('#641c18');
+  const colMid   = new THREE.Color('#ecd8cc');
+  const colEdge  = new THREE.Color('#fffaf4');
+  const colStam  = new THREE.Color('#ffd84a');
+  const colStem  = new THREE.Color('#3a5c20');
+  const colLeafB = new THREE.Color('#284c18');
+  const colLeafT = new THREE.Color('#548428');
+
+  // 6 glossy collar leaves directly cradling the blossoms
+  for (let l = 0; l < 6; l++) {
+    const lyaw = (l / 6) * Math.PI * 2 + (rng() - 0.5) * 0.35;
+    pushOvateLeaf(
+      positions, colors, indices,
+      [Math.sin(lyaw) * 0.05, 0.18 + (l % 2) * 0.05, Math.cos(lyaw) * 0.05],
+      lyaw, 0.22 + rng() * 0.22, (rng() - 0.5) * 0.3,
+      0.24 + rng() * 0.06, 0.095, colLeafB, colLeafT
+    );
+  }
 
   for (const [bx, by, bz, r, tilt, yaw0] of bloomOffsets) {
-    const sv = positions.length / 3;
-    const sw = 0.011;
-    positions.push(
-      bx * 0.25 - sw, 0.02, bz * 0.25,
-      bx * 0.25 + sw, 0.02, bz * 0.25,
-      bx, by - 0.02, bz
+    pushBranchSeg(
+      positions, colors, indices,
+      [bx * 0.22, -0.16, bz * 0.22],
+      [bx, by - 0.015, bz],
+      0.014, 0.010, colStem, colStem
     );
-    colors.push(colStem.r, colStem.g, colStem.b, colStem.r, colStem.g, colStem.b, colStem.r * 1.2, colStem.g * 1.2, colStem.b * 1.2);
-    indices.push(sv, sv + 1, sv + 2);
 
     const tiltDirX = Math.cos(yaw0), tiltDirZ = Math.sin(yaw0);
     const cT = Math.cos(tilt), sT = Math.sin(tilt);
+
+    const rotPt = (lx, ly, lz) => {
+      const proj = lx * tiltDirX + lz * tiltDirZ;
+      const ny = ly * cT - proj * sT;
+      const nProj = ly * sT + proj * cT;
+      return [bx + lx + (nProj - proj) * tiltDirX, by + ny, bz + lz + (nProj - proj) * tiltDirZ];
+    };
+
     for (let p = 0; p < 5; p++) {
-      const a = yaw0 + (p / 5) * Math.PI * 2.0 + (rng() - 0.5) * 0.12;
+      const a = yaw0 + (p / 5) * Math.PI * 2.0 + (rng() - 0.5) * 0.08;
       const ca = Math.cos(a), sa = Math.sin(a);
-      const pw = r * 0.56;
-      const cupMidY = r * 0.24;
-      const cupTipY = r * 0.36;
+      const pw = r * 0.68;
+      const ruffle = (p % 2 === 0 ? 1 : -1) * r * 0.06;
 
       const pts = [
         [0, 0, 0],
-        [ca * r * 0.52 - sa * pw, cupMidY, sa * r * 0.52 + ca * pw],
-        [ca * r * 0.52 + sa * pw, cupMidY, sa * r * 0.52 - ca * pw],
-        [ca * r,                  cupTipY, sa * r],
+        [ca * r * 0.62 - sa * pw * 0.82, r * 0.22 + ruffle, sa * r * 0.62 + ca * pw * 0.82],
+        [ca * r * 0.62 + sa * pw * 0.82, r * 0.22 - ruffle, sa * r * 0.62 - ca * pw * 0.82],
+        [ca * r * 0.98 - sa * pw * 0.44, r * 0.34 - ruffle * 0.5, sa * r * 0.98 + ca * pw * 0.44],
+        [ca * r * 0.98 + sa * pw * 0.44, r * 0.34 + ruffle * 0.5, sa * r * 0.98 - ca * pw * 0.44],
       ];
       const v0 = positions.length / 3;
-      for (let k = 0; k < 4; k++) {
-        let [lx, ly, lz] = pts[k];
-        const proj = lx * tiltDirX + lz * tiltDirZ;
-        const ny = ly * cT - proj * sT;
-        const nProj = ly * sT + proj * cT;
-        lx += (nProj - proj) * tiltDirX;
-        lz += (nProj - proj) * tiltDirZ;
-        positions.push(bx + lx, by + ny, bz + lz);
+      for (let k = 0; k < 5; k++) {
+        const rp = rotPt(pts[k][0], pts[k][1], pts[k][2]);
+        positions.push(rp[0], rp[1], rp[2]);
       }
       colors.push(
         colInner.r, colInner.g, colInner.b,
         colMid.r,   colMid.g,   colMid.b,
         colMid.r,   colMid.g,   colMid.b,
+        colEdge.r,  colEdge.g,  colEdge.b,
         colEdge.r,  colEdge.g,  colEdge.b
       );
-      indices.push(v0, v0 + 1, v0 + 3, v0, v0 + 3, v0 + 2);
+      indices.push(
+        v0, v0 + 1, v0 + 3,
+        v0, v0 + 3, v0 + 4,
+        v0, v0 + 4, v0 + 2
+      );
     }
 
-    const cv = positions.length / 3;
-    const sr = r * 0.22;
-    positions.push(
-      bx - sr, by + 0.01, bz,
-      bx + sr, by + 0.01, bz,
-      bx,      by + 0.01, bz + sr,
-      bx,      by + sr * 1.4, bz
-    );
-    for (let k = 0; k < 4; k++) colors.push(colStam.r, colStam.g, colStam.b);
-    indices.push(cv, cv + 1, cv + 3, cv + 1, cv + 2, cv + 3, cv + 2, cv, cv + 3);
+    const sBase = rotPt(0, 0.01, 0);
+    const sTip  = rotPt(0, r * 0.82, 0);
+    pushBranchSeg(positions, colors, indices, sBase, sTip, r * 0.07, r * 0.13, colMid, colStam);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -259,66 +430,60 @@ function build3DFlowerClusterGeo() {
   return geo;
 }
 
+// =========================================================================
+// 4. REAL 3D FRENCH LAVENDER CLUMP (Lavandula stoechas)
+//    Basal silvery-sage leaf tuft + 5 sturdy 3D sage stems + 5 solid
+//    continuous 3D cylindrical flower heads crowned with violet bracts
+// =========================================================================
 function build3DVioletSpikeGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(77219);
-  const colStem = new THREE.Color('#34521c');
-  const colDeep = new THREE.Color('#6b38c4');
-  const colMid  = new THREE.Color('#9c68f0');
-  const colTip  = new THREE.Color('#d2b0ff');
-  const tmp = new THREE.Color();
 
-  const stalks = 3;
+  const colSageB = new THREE.Color('#425e3e');
+  const colSageT = new THREE.Color('#7a966e');
+  const colDeep  = new THREE.Color('#6030b2');
+  const colMid   = new THREE.Color('#8c54ea');
+  const colCrown = new THREE.Color('#cca0ff');
+
+  for (let l = 0; l < 8; l++) {
+    const lyaw = (l / 8) * Math.PI * 2 + (rng() - 0.5) * 0.3;
+    pushOvateLeaf(
+      positions, colors, indices,
+      [Math.sin(lyaw) * 0.03, -0.04, Math.cos(lyaw) * 0.03],
+      lyaw, 0.65 + rng() * 0.35, 0,
+      0.24 + rng() * 0.08, 0.026, colSageB, colSageT
+    );
+  }
+
+  const stalks = 5;
   for (let st = 0; st < stalks; st++) {
-    const yaw = (st / stalks) * Math.PI * 2.0 + 0.4 + (rng() - 0.5) * 0.35;
+    const yaw = (st / stalks) * Math.PI * 2.0 + 0.3 + (rng() - 0.5) * 0.35;
     const cY = Math.cos(yaw), sY = Math.sin(yaw);
-    const height = 0.72 + (st % 2) * 0.18 + rng() * 0.14;
-    const lean = 0.22 + rng() * 0.16;
+    const height = 0.56 + (st % 2) * 0.14 + rng() * 0.10;
+    const lean = 0.16 + rng() * 0.12;
 
-    const segs = 5;
-    let prevX = 0, prevY = 0, prevZ = 0;
-    for (let s = 1; s <= segs; s++) {
-      const f = s / segs;
-      const nx = sY * lean * f * f;
-      const ny = height * f;
-      const nz = cY * lean * f * f;
-      const sw = 0.010 * (1.0 - f * 0.5);
-      const sv = positions.length / 3;
-      positions.push(prevX - cY * sw, prevY, prevZ + sY * sw, prevX + cY * sw, prevY, prevZ - sY * sw, nx, ny, nz);
-      for (let k = 0; k < 3; k++) colors.push(colStem.r, colStem.g, colStem.b);
-      indices.push(sv, sv + 1, sv + 2);
-      prevX = nx; prevY = ny; prevZ = nz;
-    }
+    const p0 = [sY * 0.02, -0.14, cY * 0.02];
+    const p1 = [sY * lean * 0.35, height * 0.36, cY * lean * 0.35];
+    const p2 = [sY * lean * 0.78, height * 0.66, cY * lean * 0.78];
+    const p3 = [sY * lean * 1.02, height * 0.94, cY * lean * 1.02];
 
-    const florets = 9;
-    for (let i = 0; i < florets; i++) {
-      const t = 0.32 + (i / (florets - 1)) * 0.66;
-      const cx = sY * lean * t * t;
-      const cy = height * t;
-      const cz = cY * lean * t * t;
-      const r = (0.055 - t * 0.024) * (0.9 + rng() * 0.25);
-      tmp.copy(colDeep).lerp(colMid, t).lerp(colTip, Math.max(0, (t - 0.55) / 0.45));
+    pushBranchSeg(positions, colors, indices, p0, p1, 0.013, 0.011, colSageB, colSageT);
+    pushBranchSeg(positions, colors, indices, p1, p2, 0.011, 0.009, colSageT, colSageT);
 
-      for (let p = 0; p < 3; p++) {
-        const a = i * 2.1 + (p / 3) * Math.PI * 2.0;
-        const ca = Math.cos(a), sa = Math.sin(a);
-        const v0 = positions.length / 3;
-        positions.push(
-          cx, cy - r * 0.2, cz,
-          cx + ca * r * 0.7 - sa * r * 0.45, cy + r * 0.35, cz + sa * r * 0.7 + ca * r * 0.45,
-          cx + ca * r * 0.7 + sa * r * 0.45, cy + r * 0.35, cz + sa * r * 0.7 - ca * r * 0.45,
-          cx + ca * r * 1.15,                cy + r * 0.75, cz + sa * r * 1.15
-        );
-        colors.push(
-          tmp.r * 0.75, tmp.g * 0.75, tmp.b * 0.75,
-          tmp.r,        tmp.g,        tmp.b,
-          tmp.r,        tmp.g,        tmp.b,
-          Math.min(1, tmp.r * 1.18), Math.min(1, tmp.g * 1.18), Math.min(1, tmp.b * 1.18)
-        );
-        indices.push(v0, v0 + 1, v0 + 3, v0, v0 + 3, v0 + 2);
-      }
+    const hMid = [(p2[0] + p3[0]) * 0.5, (p2[1] + p3[1]) * 0.5, (p2[2] + p3[2]) * 0.5];
+    pushBranchSeg(positions, colors, indices, p2, hMid, 0.026, 0.036, colDeep, colMid);
+    pushBranchSeg(positions, colors, indices, hMid, p3, 0.036, 0.018, colMid, colCrown);
+
+    for (let b = 0; b < 3; b++) {
+      const ba = yaw + (b / 3) * Math.PI * 2.0 + rng() * 0.4;
+      pushOvateLeaf(
+        positions, colors, indices,
+        p3, ba, 1.05 + rng() * 0.25, 0,
+        0.095 + rng() * 0.025, 0.024, colMid, colCrown
+      );
     }
   }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
@@ -327,21 +492,27 @@ function build3DVioletSpikeGeo() {
   return geo;
 }
 
-function build3DAgaveGeo(blades = 18) {
+// =========================================================================
+// 5. REAL 3D FLESHY DESERT AGAVE ROSETTE (Agave americana)
+//    22 thick channeled glaucous blue-green succulent blades in Fibonacci
+//    phyllotaxis with dark mahogany terminal spines, rooted -0.14m into sand.
+// =========================================================================
+function build3DAgaveGeo(blades = 22) {
   const positions = [], colors = [], indices = [];
   const aRng = createRng(44921);
-  const colBase = new THREE.Color('#223d18');
-  const colMid  = new THREE.Color('#3e662b');
-  const colTip  = new THREE.Color('#88a648');
+  const colBase  = new THREE.Color('#32543a');
+  const colMid   = new THREE.Color('#60886a');
+  const colOuter = new THREE.Color('#92b692');
+  const colSpine = new THREE.Color('#442e20');
   const tmp = new THREE.Color();
   const GOLDEN = 2.39996323;
 
   for (let b = 0; b < blades; b++) {
     const frac = b / (blades - 1);
-    const yaw = b * GOLDEN + (aRng() - 0.5) * 0.14;
-    const pitch = THREE.MathUtils.lerp(1.18, 0.24, Math.pow(frac, 0.85));
-    const len = THREE.MathUtils.lerp(0.75, 1.32, frac) * (0.9 + aRng() * 0.2);
-    const maxW = 0.08 + frac * 0.042;
+    const yaw = b * GOLDEN + (aRng() - 0.5) * 0.12;
+    const pitch = THREE.MathUtils.lerp(1.26, 0.24, Math.pow(frac, 0.82));
+    const len = THREE.MathUtils.lerp(0.68, 1.24, frac) * (0.92 + aRng() * 0.16);
+    const maxW = 0.078 + frac * 0.044;
     const cY = Math.cos(yaw), sY = Math.sin(yaw);
 
     const vStart = positions.length / 3;
@@ -350,23 +521,29 @@ function build3DAgaveGeo(blades = 18) {
       const f = s / segs;
       const d = f * len;
       const horiz = Math.cos(pitch) * d;
-      const up = Math.sin(pitch) * d - Math.pow(f, 2.2) * 0.22 * len;
+      const up = -0.12 + Math.sin(pitch) * d - Math.pow(f, 2.15) * 0.18 * len;
       const px = sY * horiz, py = up, pz = cY * horiz;
-      const w = maxW * (f < 0.25 ? (0.65 + f * 1.4) : Math.pow(1.0 - (f - 0.25) / 0.75, 0.85));
-      const vFold = w * 0.35;
+      const w = maxW * (f < 0.28 ? (0.68 + f * 1.15) : Math.pow(1.0 - (f - 0.28) / 0.72, 0.82));
+      const vFold = w * 0.44;
 
-      tmp.copy(colBase).lerp(colMid, Math.min(f * 1.3, 1.0)).lerp(colTip, Math.max(0, (f - 0.55) / 0.45));
+      tmp.copy(colBase).lerp(colMid, Math.min(f * 1.35, 1.0)).lerp(colOuter, Math.max(0, (f - 0.42) / 0.58));
+      if (s === segs) tmp.lerp(colSpine, 0.52);
       const cr = tmp.r, cg = tmp.g, cb = tmp.b;
+
       if (s < segs) {
         positions.push(
-          px - cY * w, py + vFold, pz + sY * w,
-          px,          py - vFold, pz,
-          px + cY * w, py + vFold, pz - sY * w
+          px - cY * w, py + vFold,        pz + sY * w,
+          px,          py - vFold * 0.85, pz,
+          px + cY * w, py + vFold,        pz - sY * w
         );
-        colors.push(cr * 1.08, cg * 1.08, cb * 1.08, cr * 0.82, cg * 0.82, cb * 0.82, cr * 1.08, cg * 1.08, cb * 1.08);
+        colors.push(
+          cr * 1.08, cg * 1.08, cb * 1.08,
+          cr * 0.84, cg * 0.84, cb * 0.84,
+          cr * 1.08, cg * 1.08, cb * 1.08
+        );
       } else {
         positions.push(px, py, pz);
-        colors.push(cr * 1.15, cg * 1.15, cb * 1.15);
+        colors.push(cr, cg, cb);
       }
     }
     for (let s = 0; s < segs - 1; s++) {
@@ -376,6 +553,7 @@ function build3DAgaveGeo(blades = 18) {
     const rL = vStart + (segs - 1) * 3, tipV = rL + 3;
     indices.push(rL, tipV, rL + 1, rL + 1, tipV, rL + 2);
   }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
@@ -393,31 +571,31 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
   const fernGeo   = build3DCompactFernGeo();
   const flowerGeo = build3DFlowerClusterGeo();
   const violetGeo = build3DVioletSpikeGeo();
-  const agaveGeo  = build3DAgaveGeo(18);
+  const agaveGeo  = build3DAgaveGeo(22);
 
   const shrubMat = new THREE.MeshStandardMaterial({
-    vertexColors: true, side: THREE.DoubleSide, roughness: 0.84, metalness: 0.0, envMapIntensity: 0.20,
+    vertexColors: true, side: THREE.DoubleSide, roughness: 0.62, metalness: 0.0, envMapIntensity: 0.24,
   });
   const fernMat = new THREE.MeshStandardMaterial({
-    vertexColors: true, side: THREE.DoubleSide, roughness: 0.86, metalness: 0.0, envMapIntensity: 0.18,
+    vertexColors: true, side: THREE.DoubleSide, roughness: 0.66, metalness: 0.0, envMapIntensity: 0.22,
   });
   const agaveMat = new THREE.MeshStandardMaterial({
-    vertexColors: true, side: THREE.DoubleSide, roughness: 0.82, metalness: 0.0, envMapIntensity: 0.20,
+    vertexColors: true, side: THREE.DoubleSide, roughness: 0.70, metalness: 0.0, envMapIntensity: 0.26,
   });
   const flowerMat = new THREE.MeshStandardMaterial({
-    vertexColors: true, side: THREE.DoubleSide, roughness: 0.78, metalness: 0.0, envMapIntensity: 0.20,
+    vertexColors: true, side: THREE.DoubleSide, roughness: 0.56, metalness: 0.0, envMapIntensity: 0.22,
     emissive: new THREE.Color('#28100c'), emissiveIntensity: 0.14,
   });
   const violetMat = new THREE.MeshStandardMaterial({
-    vertexColors: true, side: THREE.DoubleSide, roughness: 0.78, metalness: 0.0, envMapIntensity: 0.20,
-    emissive: new THREE.Color('#200e3d'), emissiveIntensity: 0.16,
+    vertexColors: true, side: THREE.DoubleSide, roughness: 0.72, metalness: 0.0, envMapIntensity: 0.20,
+    emissive: new THREE.Color('#1c0c36'), emissiveIntensity: 0.14,
   });
 
-  attachBotanicalSSS(shrubMat,  SUN_DIRECTION, '#d4d858', 0.50, windU);
-  attachBotanicalSSS(fernMat,   SUN_DIRECTION, '#dce25e', 0.56, windU);
-  attachBotanicalSSS(agaveMat,  SUN_DIRECTION, '#b8cc52', 0.42, windU);
-  attachBotanicalSSS(flowerMat, SUN_DIRECTION, '#ffaa64', 0.65, windU);
-  attachBotanicalSSS(violetMat, SUN_DIRECTION, '#d69eff', 0.55, windU);
+  attachBotanicalSSS(shrubMat,  SUN_DIRECTION, '#dce058', 0.52, windU, 0.36, 0.46);
+  attachBotanicalSSS(fernMat,   SUN_DIRECTION, '#e0e660', 0.58, windU, 0.26, 0.36);
+  attachBotanicalSSS(agaveMat,  SUN_DIRECTION, '#b2cc64', 0.40, windU, 0.18, 0.38);
+  attachBotanicalSSS(flowerMat, SUN_DIRECTION, '#ffaa64', 0.66, windU, 0.24, 0.42);
+  attachBotanicalSSS(violetMat, SUN_DIRECTION, '#d69eff', 0.54, windU, 0.26, 0.30);
 
   const shrubM = [], shrubC = [];
   const fernM  = [], fernC  = [];
@@ -427,59 +605,75 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
   const dummy = new THREE.Object3D();
 
   const FOLIAGE_TINTS = [
-    new THREE.Color('#88aa58'),
-    new THREE.Color('#9cbe64'),
-    new THREE.Color('#749648'),
-    new THREE.Color('#a8c46a'),
+    new THREE.Color('#92b262'),
+    new THREE.Color('#a4c66c'),
+    new THREE.Color('#80a252'),
+    new THREE.Color('#b0cc74'),
+  ];
+  const AGAVE_TINTS = [
+    new THREE.Color('#9ec0a4'),
+    new THREE.Color('#92b69a'),
+    new THREE.Color('#aac8ac'),
   ];
   const BLOOM_TINTS = [
-    new THREE.Color('#f44830'),
-    new THREE.Color('#ff7c2e'),
-    new THREE.Color('#ea4e86'),
-    new THREE.Color('#f66236'),
-    new THREE.Color('#d83a44'),
+    new THREE.Color('#f64c32'),
+    new THREE.Color('#ff8030'),
+    new THREE.Color('#ee5288'),
+    new THREE.Color('#f86638'),
+    new THREE.Color('#de3e48'),
   ];
   const VIOLET_TINTS = [
-    new THREE.Color('#b68cff'),
-    new THREE.Color('#9666f0'),
-    new THREE.Color('#ca9eff'),
+    new THREE.Color('#b890ff'),
+    new THREE.Color('#9c70f2'),
+    new THREE.Color('#cca2ff'),
   ];
 
   function placeGardenCluster(x, z, scaleBoost, isFG) {
-    const y = getTerrainHeight(x, z);
-    if (isFG || rng() < 0.72) {
-      dummy.position.set(x + (rng() - 0.5) * 0.70, y - 0.01, z + (rng() - 0.5) * 0.70);
-      dummy.rotation.set((rng() - 0.5) * 0.14, rng() * Math.PI * 2, (rng() - 0.5) * 0.14);
-      const sc = (isFG ? 1.10 + rng() * 0.34 : 0.92 + rng() * 0.32) * scaleBoost;
-      dummy.scale.set(sc * 1.1, sc * 0.92, sc * 1.1);
+    // 1. Real 3D branching leafy shrub canopy (firmly rooted in sand)
+    if (isFG || rng() < 0.78) {
+      const sx = x + (rng() - 0.5) * 0.65;
+      const sz = z + (rng() - 0.5) * 0.65;
+      dummy.position.set(sx, getTerrainHeight(sx, sz) - 0.02, sz);
+      dummy.rotation.set((rng() - 0.5) * 0.12, rng() * Math.PI * 2, (rng() - 0.5) * 0.12);
+      const sc = (isFG ? 1.15 + rng() * 0.34 : 0.96 + rng() * 0.32) * scaleBoost;
+      dummy.scale.set(sc * (1.05 + rng() * 0.18), sc * (0.88 + rng() * 0.22), sc * (1.05 + rng() * 0.18));
       dummy.updateMatrix();
       shrubM.push(dummy.matrix.clone());
       shrubC.push(FOLIAGE_TINTS[Math.floor(rng() * FOLIAGE_TINTS.length)]);
     }
-    if (isFG || rng() < 0.76) {
-      dummy.position.set(x + (rng() - 0.5) * 0.75, y + 0.03, z + (rng() - 0.5) * 0.75);
-      dummy.rotation.set((rng() - 0.5) * 0.14, rng() * Math.PI * 2, (rng() - 0.5) * 0.14);
-      const sf = (isFG ? 1.18 + rng() * 0.38 : 0.98 + rng() * 0.34) * scaleBoost;
-      dummy.scale.set(sf * 1.15, sf * 0.96, sf * 1.15);
+    // 2. Real 3D arching Boston/sword fern clump (rooted at local terrain height)
+    if (isFG || rng() < 0.72) {
+      const fx = x + (rng() - 0.5) * 0.72;
+      const fz = z + (rng() - 0.5) * 0.72;
+      dummy.position.set(fx, getTerrainHeight(fx, fz) - 0.01, fz);
+      dummy.rotation.set((rng() - 0.5) * 0.10, rng() * Math.PI * 2, (rng() - 0.5) * 0.10);
+      const sf = (isFG ? 1.12 + rng() * 0.32 : 0.94 + rng() * 0.28) * scaleBoost;
+      dummy.scale.set(sf * 1.08, sf * 0.94, sf * 1.08);
       dummy.updateMatrix();
       fernM.push(dummy.matrix.clone());
       fernC.push(FOLIAGE_TINTS[Math.floor(rng() * 3)]);
     }
+    // 3. Real 3D hibiscus flowering clusters emerging at the sunlit outer canopy surface
     const nFlw = isFG ? 3 : 2;
     for (let f = 0; f < nFlw; f++) {
-      dummy.position.set(x + (rng() - 0.5) * 1.05, y + 0.16 + rng() * 0.32 * scaleBoost, z + (rng() - 0.5) * 1.05);
-      dummy.rotation.set((rng() - 0.5) * 0.24, rng() * Math.PI * 2, (rng() - 0.5) * 0.24);
-      dummy.scale.setScalar((isFG ? 0.96 + rng() * 0.36 : 0.82 + rng() * 0.34) * scaleBoost);
+      const bx = x + (rng() - 0.5) * 0.96;
+      const bz = z + (rng() - 0.5) * 0.96;
+      dummy.position.set(bx, getTerrainHeight(bx, bz) + 0.18 + rng() * 0.24 * scaleBoost, bz);
+      dummy.rotation.set((rng() - 0.5) * 0.22, rng() * Math.PI * 2, (rng() - 0.5) * 0.22);
+      dummy.scale.setScalar((isFG ? 1.06 + rng() * 0.34 : 0.92 + rng() * 0.32) * scaleBoost);
       dummy.updateMatrix();
       flwM.push(dummy.matrix.clone());
       flwC.push(BLOOM_TINTS[Math.floor(rng() * BLOOM_TINTS.length)]);
     }
+    // 4. Real 3D French lavender clumps rooted directly into the bank
     if (rng() < (isFG ? 0.86 : 0.62)) {
       const nv = isFG ? 2 : 1;
       for (let v = 0; v < nv; v++) {
-        dummy.position.set(x + (rng() - 0.5) * 0.95, y + 0.14 + rng() * 0.26 * scaleBoost, z + (rng() - 0.5) * 0.95);
-        dummy.rotation.set((rng() - 0.5) * 0.26, rng() * Math.PI * 2, (rng() - 0.5) * 0.26);
-        dummy.scale.setScalar((0.92 + rng() * 0.36) * scaleBoost);
+        const vx = x + (rng() - 0.5) * 0.88;
+        const vz = z + (rng() - 0.5) * 0.88;
+        dummy.position.set(vx, getTerrainHeight(vx, vz) + 0.05 + rng() * 0.14 * scaleBoost, vz);
+        dummy.rotation.set((rng() - 0.5) * 0.18, rng() * Math.PI * 2, (rng() - 0.5) * 0.18);
+        dummy.scale.setScalar((0.96 + rng() * 0.34) * scaleBoost);
         dummy.updateMatrix();
         violM.push(dummy.matrix.clone());
         violC.push(VIOLET_TINTS[Math.floor(rng() * VIOLET_TINTS.length)]);
@@ -487,6 +681,7 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
     }
   }
 
+  // Shore-hugging 3D garden arcs (left & right pond banks)
   const leftArc  = Array.from({ length: 30 }, (_, i) => Math.PI * 0.54 + (i / 29) * Math.PI * 0.84);
   const rightArc = Array.from({ length: 30 }, (_, i) => -Math.PI * 0.38 + (i / 29) * Math.PI * 0.84);
   for (const list of [leftArc, rightArc]) {
@@ -503,6 +698,7 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
     });
   }
 
+  // Hero foreground 3D botanical framing clusters
   const fgSpots = [
     [-6.4, 11.8, 1.16], [-5.2, 12.8, 1.18], [-4.6, 13.8, 1.06], [-6.2, 14.2, 1.18], [-7.4, 13.0, 1.20], [-8.0, 11.0, 1.12],
     [ 6.4, 11.8, 1.16], [ 5.2, 12.8, 1.18], [ 4.6, 13.8, 1.06], [ 6.2, 14.2, 1.18], [ 7.4, 13.0, 1.20], [ 8.0, 11.0, 1.12],
@@ -510,35 +706,38 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms) {
   ];
   fgSpots.forEach(([fx, fz, sc]) => placeGardenCluster(fx, fz, sc, true));
 
+  // Hero foreground 3D Agave rosettes
   const agaveSpots = [
-    [2.75, 12.5, 1.56], [4.05, 11.6, 1.32], [5.1, 13.2, 1.10],
-    [-3.15, 12.2, 1.28], [-4.4, 12.0, 1.15], [-6.8, 9.4, 1.05], [7.2, 9.6, 1.05],
+    [2.75, 12.5, 1.48], [4.05, 11.6, 1.26], [5.1, 13.2, 1.08],
+    [-3.15, 12.2, 1.24], [-4.4, 12.0, 1.14], [-6.8, 9.4, 1.05], [7.2, 9.6, 1.05],
   ];
   agaveSpots.forEach(([ax, az, asc], ai) => {
-    dummy.position.set(ax, getTerrainHeight(ax, az) + 0.04, az);
-    dummy.rotation.set(0.04, ai * 1.35, -0.03);
+    dummy.position.set(ax, getTerrainHeight(ax, az) + 0.02, az);
+    dummy.rotation.set(0.03, ai * 1.35, -0.02);
     dummy.scale.setScalar(asc);
     dummy.updateMatrix();
     agaveM.push(dummy.matrix.clone());
-    agaveC.push(FOLIAGE_TINTS[ai % FOLIAGE_TINTS.length]);
+    agaveC.push(AGAVE_TINTS[ai % AGAVE_TINTS.length]);
   });
 
-  [[-3.15, 12.2, 1.85], [-4.25, 11.7, 1.72], [-2.55, 13.1, 1.45]].forEach(([fx, fz, fsc], fi) => {
-    dummy.position.set(fx, getTerrainHeight(fx, fz) + 0.16, fz);
-    dummy.rotation.set(0.06, -0.5 + fi * 0.7, 0.03);
+  // Extra arching 3D Boston sword-ferns sweeping into lower-left foreground
+  [[-3.15, 12.2, 1.54], [-4.25, 11.7, 1.48], [-2.55, 13.1, 1.28]].forEach(([fx, fz, fsc], fi) => {
+    dummy.position.set(fx, getTerrainHeight(fx, fz) + 0.02, fz);
+    dummy.rotation.set(0.04, -0.5 + fi * 0.7, 0.02);
     dummy.scale.setScalar(fsc);
     dummy.updateMatrix();
     fernM.push(dummy.matrix.clone());
-    fernC.push(new THREE.Color('#a4c45c'));
+    fernC.push(new THREE.Color('#a8c85e'));
   });
 
+  // Extra 3D French lavender clumps framing left foreground
   const leftVioletSpots = [
-    [-4.6, 11.4, 1.22], [-3.8, 12.1, 1.16], [-5.2, 12.4, 1.26], [-4.2, 13.0, 1.14],
-    [-5.6, 10.6, 1.18], [-3.3, 11.7, 1.04], [-4.9, 13.5, 1.18], [-6.1, 11.9, 1.22],
+    [-4.6, 11.4, 1.18], [-3.8, 12.1, 1.12], [-5.2, 12.4, 1.22], [-4.2, 13.0, 1.10],
+    [-5.6, 10.6, 1.14], [-3.3, 11.7, 1.02], [-4.9, 13.5, 1.14], [-6.1, 11.9, 1.18],
   ];
   leftVioletSpots.forEach(([vx, vz, vsc], vi) => {
-    dummy.position.set(vx, getTerrainHeight(vx, vz) + 0.22, vz);
-    dummy.rotation.set(0.08, vi * 1.15, 0.04);
+    dummy.position.set(vx, getTerrainHeight(vx, vz) + 0.05, vz);
+    dummy.rotation.set(0.05, vi * 1.15, 0.03);
     dummy.scale.setScalar(vsc);
     dummy.updateMatrix();
     violM.push(dummy.matrix.clone());
