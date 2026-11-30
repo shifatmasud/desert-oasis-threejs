@@ -446,7 +446,7 @@ function createDesertTerrain(sunDir, isPhone = false) {
           // Real porous desert sand capillary wicking: water soaks ~0.35-0.55m up the beach slope
           float shoreNoise = (sNoise(vTerrainWorldPos.xz * 0.75) - 0.5) * 0.085 + (sNoise(vTerrainWorldPos.xz * 2.4) - 0.5) * 0.032;
           float wetY = vTerrainWorldPos.y - shoreNoise;
-          // Continuous wet darkening focused on capillary shore collar so sunlit underwater basin stays luminous
+          // Continuous wet darkening from submerged bed (-0.6m) through waterline (0.0m) up to dry sand (+0.38m)
           float dampBand = (1.0 - smoothstep(-0.04, 0.36, wetY)) * smoothstep(-0.65, -0.04, vTerrainWorldPos.y);
           float soakCore = (1.0 - smoothstep(-0.02, 0.14, wetY)) * smoothstep(-0.45, -0.02, vTerrainWorldPos.y);
           vec3 vDir = normalize(cameraPosition - vTerrainWorldPos);
@@ -619,7 +619,7 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
 
       // 2. PHYSICAL COLOR ABSORPTION (BEER-LAMBERT LAW) + UNDERWATER VOLUMETRIC FOG
       // Pure water is colorless and transparent: red wavelengths absorb fastest, green moderate, blue slowest.
-      // As optical path length increases, underwater land shifts naturally into sunlit turquoise-teal underwater fog.
+      // As optical path length increases, underwater land shifts naturally into deep turquoise-teal underwater fog.
       vec3 sigmaA = vec3(0.76, 0.18, 0.14);
       vec3 absorption = exp(-optPath * sigmaA);
       // Physical underwater volume fog (depth-attenuated in-scattered sunlight + sky ambient)
@@ -807,8 +807,10 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
 
   const lookDir = new THREE.Vector3();
   const targetPt = new THREE.Vector3();
+  const prevCamMat = new THREE.Matrix4();
   let reflFrame = 0;
   let causFrame = 0;
+  let hasFirstRefl = false;
   let reflectExclude = null;
   let skyReflUniform = null;
 
@@ -828,8 +830,20 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
       }
     }
 
-    const reflStride = isPhone ? 3 : 2;
-    if ((reflFrame++ % reflStride) !== 0) return;
+    // Camera-aware reflection cadence:
+    // - Update immediately whenever camera moves (zero reflection lag/judder during orbit)
+    // - When camera is static, refresh slowly every 6th frame for gentle cloud drift without frame spikes
+    let camMoved = !hasFirstRefl;
+    if (!camMoved) {
+      const a = camera.matrixWorld.elements, b = prevCamMat.elements;
+      for (let i = 0; i < 16; i++) {
+        if (Math.abs(a[i] - b[i]) > 1e-5) { camMoved = true; break; }
+      }
+    }
+    const idleStride = isPhone ? 6 : 4;
+    if (!camMoved && (reflFrame++ % idleStride) !== 0) return;
+    prevCamMat.copy(camera.matrixWorld);
+    hasFirstRefl = true;
     reflectCam.copy(camera);
     reflectCam.position.y = 2.0 * WATER_LEVEL - camera.position.y;
     camera.getWorldDirection(lookDir);
