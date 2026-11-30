@@ -188,7 +188,7 @@ function OasisApp() {
     const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
     const isPhone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
       || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
-      || Math.min(window.innerWidth || width, window.innerHeight || height) <= 768;
+      || Math.min(window.innerWidth || width, window.innerHeight || height) <= 640;
     // Shade Device Lab hard rule: phone DPR strictly 1.0 (Galaxy M02s Adreno 506); desktop capped 1.2
     const getDpr = () => (isPhone ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.2));
     let curDpr = getDpr();
@@ -344,6 +344,32 @@ function OasisApp() {
     const postRT = new THREE.WebGLRenderTarget(rtW, rtH, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: THREE.HalfFloatType });
     postRT.depthTexture = new THREE.DepthTexture(rtW, rtH);
     postRT.depthTexture.type = THREE.UnsignedIntType;
+
+    // Real-scene refraction buffer (RGB = linear opaque underwater scene, A = linear view depth)
+    const refractRT = new THREE.WebGLRenderTarget(rtW, rtH, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: THREE.HalfFloatType, depthBuffer: false });
+    const refractCopyScene = new THREE.Scene();
+    const refractCopyCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const refractCopyMat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false,
+      uniforms: { tColor: { value: postRT.texture }, tDepth: { value: postRT.depthTexture } },
+      vertexShader: /* glsl */ `out vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+      fragmentShader: /* glsl */ `
+        precision highp float;
+        uniform sampler2D tColor;
+        uniform sampler2D tDepth;
+        in vec2 vUv;
+        out vec4 fragColor;
+        void main() {
+          vec3 c = texture(tColor, vUv).rgb;
+          float z = texture(tDepth, vUv).r;
+          float n = 0.2, f = 360.0;
+          float linD = (2.0 * n * f) / (f + n - (z * 2.0 - 1.0) * (f - n));
+          fragColor = vec4(c, linD);
+        }
+      `,
+    });
+    refractCopyScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), refractCopyMat));
+    const waterOverlayScene = new THREE.Scene();
     const postScene = new THREE.Scene();
     const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     const postMat = new THREE.ShaderMaterial({
@@ -598,15 +624,34 @@ function OasisApp() {
       const sunY = clamp(0.86 - Math.abs(scrubDelta) * 0.14 + scrubDelta * 0.06, 0.68, 0.94);
       postMat.uniforms.uSunScreenPos.value.set(sunX, sunY);
       postMat.uniforms.uGodrayWeight.value = 0.52 + (0.5 - Math.abs(scrubDelta)) * 0.10;
+
+      // 1. Render opaque world (including physically colored underwater seabed) into postRT
       renderer.setRenderTarget(postRT);
       renderer.render(scene, camera);
-      lastMainCalls = renderer.info.render.calls;
-      lastMainTris = renderer.info.render.triangles;
+      const opCalls = renderer.info.render.calls;
+      const opTris  = renderer.info.render.triangles;
+
+      // 2. Snapshot opaque color + linear depth into refractRT for true transparent Snell refraction
+      renderer.setRenderTarget(refractRT);
+      renderer.render(refractCopyScene, refractCopyCam);
+
+      // 3. Render transparent refractive water into postRT with exact hardware Z-buffer depth test (ZERO gaps!)
+      water.material.uniforms.uSceneColor.value = refractRT.texture;
+      renderer.setRenderTarget(postRT);
+      renderer.autoClear = false;
+      renderer.render(waterOverlayScene, camera);
+      renderer.autoClear = true;
+
+      lastMainCalls = opCalls + renderer.info.render.calls;
+      lastMainTris  = opTris  + renderer.info.render.triangles;
+
+      // 4. Composite post-FX to screen
       renderer.setRenderTarget(null);
       renderer.render(postScene, postCam);
     }
 
-    scene.add(water.mesh);
+    waterOverlayScene.add(water.mesh);
+    water.material.uniforms.uSceneColor.value = refractRT.texture;
     waterMatRef.current = water.material;
 
     let rafId = 0, lastTime = performance.now(), smoothDt = 0.016, dprCooldown = 0, dprScale = 1.0;
@@ -646,6 +691,7 @@ function OasisApp() {
           renderer.setSize(cw, ch, false);
           const nW = Math.max(1, Math.round(cw * curDpr)), nH = Math.max(1, Math.round(ch * curDpr));
           postRT.setSize(nW, nH);
+          refractRT.setSize(nW, nH);
           postMat.uniforms.uTexelSize.value.set(1.0 / nW, 1.0 / nH);
           dprCooldown = 1.8;
         }
@@ -662,6 +708,7 @@ function OasisApp() {
       renderer.setSize(w, h);
       const nW = Math.max(1, Math.round(w * curDpr)), nH = Math.max(1, Math.round(h * curDpr));
       postRT.setSize(nW, nH);
+      refractRT.setSize(nW, nH);
       postMat.uniforms.uTexelSize.value.set(1.0 / nW, 1.0 / nH);
     };
     window.addEventListener('resize', onResize);
@@ -676,6 +723,7 @@ function OasisApp() {
       window.removeEventListener('pointercancel', onPointerCancel);
       audioEngine.dispose();
       controls.dispose();
+      refractRT.dispose();
       water.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) container.removeChild(renderer.domElement);

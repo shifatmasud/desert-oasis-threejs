@@ -247,18 +247,28 @@ function createDesertTerrain(sunDir, isPhone = false) {
   geometry.computeVertexNormals();
 
   const colors = new Float32Array(pos.count * 3);
-  const colSubmerged = new THREE.Color('#c8a674');
-  const colWetShore  = new THREE.Color('#c09260');
+  // Physically colored submerged oasis bed: deep olive-mineral silt -> warm submerged ochre sand -> wet shore -> dry golden dune
+  const colDeepBed   = new THREE.Color('#7a947a');
+  const colMidBed    = new THREE.Color('#c2aa7a');
+  const colSubmerged = new THREE.Color('#d6b680');
+  const colWetShore  = new THREE.Color('#c29460');
   const colMidSlope  = new THREE.Color('#efc482');
   const colSunCrest  = new THREE.Color('#fbd89c');
   const tmp = new THREE.Color();
 
   for (let i = 0; i < pos.count; i++) {
     const y = pos.getY(i);
-    const wetT = smoothstep(-0.25, 0.06, y);
-    const drySmooth = smoothstep(0.04, 0.38, y);
+    const midBedT = smoothstep(-3.4, -1.1, y);
+    const shallowBedT = smoothstep(-1.1, -0.18, y);
+    const wetT = smoothstep(-0.22, 0.08, y);
+    const drySmooth = smoothstep(0.05, 0.38, y);
     const crestSmooth = smoothstep(0.5, 9.5, y);
-    tmp.copy(colSubmerged).lerp(colWetShore, wetT).lerp(colMidSlope, drySmooth).lerp(colSunCrest, crestSmooth * drySmooth * 0.70);
+    tmp.copy(colDeepBed)
+      .lerp(colMidBed, midBedT)
+      .lerp(colSubmerged, shallowBedT)
+      .lerp(colWetShore, wetT)
+      .lerp(colMidSlope, drySmooth)
+      .lerp(colSunCrest, crestSmooth * drySmooth * 0.70);
     colors[i * 3] = tmp.r;
     colors[i * 3 + 1] = tmp.g;
     colors[i * 3 + 2] = tmp.b;
@@ -430,21 +440,25 @@ function createDesertTerrain(sunDir, isPhone = false) {
           reflectedLight.directDiffuse *= (1.0 + fgSunBeach * 0.18);
 
           float glintNoise = sHash(floor(vTerrainWorldPos.xz * 32.0));
-          float sparkle = step(0.990, glintNoise) * smoothstep(0.25, 0.7, ndl) * (1.0 - smoothstep(10.0, 52.0, length(cameraPosition - vTerrainWorldPos)));
+          float sparkle = step(0.990, glintNoise) * smoothstep(0.06, 0.28, vTerrainWorldPos.y) * smoothstep(0.25, 0.7, ndl) * (1.0 - smoothstep(10.0, 52.0, length(cameraPosition - vTerrainWorldPos)));
           reflectedLight.directSpecular += vec3(1.0, 0.88, 0.65) * sparkle * 0.42;
 
           // Real porous desert sand capillary wicking: water soaks ~0.35-0.55m up the beach slope
           float shoreNoise = (sNoise(vTerrainWorldPos.xz * 0.75) - 0.5) * 0.085 + (sNoise(vTerrainWorldPos.xz * 2.4) - 0.5) * 0.032;
           float wetY = vTerrainWorldPos.y - shoreNoise;
-          // Continuous wet darkening from submerged bed (-0.6m) through waterline (0.0m) up to dry sand (+0.38m)
-          float dampBand = (1.0 - smoothstep(-0.04, 0.36, wetY)) * smoothstep(-2.4, -0.08, vTerrainWorldPos.y);
-          float soakCore = (1.0 - smoothstep(-0.02, 0.14, wetY)) * smoothstep(-2.4, -0.04, vTerrainWorldPos.y);
+          // Continuous wet darkening focused on capillary shore collar so sunlit underwater basin stays luminous
+          float dampBand = (1.0 - smoothstep(-0.04, 0.36, wetY)) * smoothstep(-0.65, -0.04, vTerrainWorldPos.y);
+          float soakCore = (1.0 - smoothstep(-0.02, 0.14, wetY)) * smoothstep(-0.45, -0.02, vTerrainWorldPos.y);
           vec3 vDir = normalize(cameraPosition - vTerrainWorldPos);
           float wetFresnel = 0.04 + 0.72 * pow(1.0 - clamp(dot(vec3(0.0, 1.0, 0.0), vDir), 0.0, 1.0), 4.0);
-          // Water-filled sand pores darken diffuse albedo ~45% and add subtle wet sky sheen
-          reflectedLight.directDiffuse *= (1.0 - dampBand * 0.34 - soakCore * 0.16);
-          reflectedLight.indirectDiffuse *= (1.0 - dampBand * 0.28 - soakCore * 0.14);
-          reflectedLight.indirectSpecular += vec3(0.88, 0.72, 0.58) * soakCore * wetFresnel * 0.28;
+          // Water-filled sand pores darken diffuse albedo ~42% and add subtle wet sky sheen
+          float subMask = 1.0 - smoothstep(-0.25, 0.04, vTerrainWorldPos.y);
+          float bedVar = sNoise(vTerrainWorldPos.xz * 1.15) * 0.5 + sNoise(vTerrainWorldPos.xz * 3.1) * 0.5;
+          // Natural submerged mineral/algae mottling on underwater pond bed so real refraction shows rich organic detail
+          vec3 bedTint = mix(vec3(0.84, 0.88, 0.78), vec3(1.06, 0.98, 0.84), bedVar);
+          reflectedLight.directDiffuse *= mix(vec3(1.0), bedTint, subMask * 0.55) * (1.0 - dampBand * 0.32 - soakCore * 0.14);
+          reflectedLight.indirectDiffuse *= mix(vec3(1.0), bedTint, subMask * 0.45) * (1.0 - dampBand * 0.26 - soakCore * 0.12);
+          reflectedLight.indirectSpecular += vec3(0.88, 0.72, 0.58) * soakCore * wetFresnel * 0.26;
 
           float dryBeachSun = smoothstep(0.06, 0.20, wetY) * smoothstep(5.0, 9.8, vTerrainWorldPos.z);
           reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.26, 0.16, 0.05) * dryBeachSun;
@@ -485,8 +499,10 @@ function createDesertTerrain(sunDir, isPhone = false) {
 }
 
 function createOasisWater(sunDir, renderer, isPhone = false) {
-  const WATER_W = 26.0, WATER_H = 22.0, WATER_CZ = 2.0;
-  const segs = isPhone ? 48 : 64;
+  // Oversize water plane (30x26) so it extends cleanly into the surrounding desert banks;
+  // hardware Z-buffer depthTest clips it at the EXACT rendered terrain intersection (ZERO gaps!)
+  const WATER_W = 30.0, WATER_H = 26.0, WATER_CZ = 2.0;
+  const segs = isPhone ? 52 : 72;
   const geometry = new THREE.PlaneGeometry(WATER_W, WATER_H, segs, segs);
   geometry.rotateX(-Math.PI * 0.5);
   geometry.translate(0.0, WATER_LEVEL, WATER_CZ);
@@ -501,7 +517,6 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
   const gpgpu = renderer ? new GPGPUWater(renderer, isPhone ? 192 : 256, WATER_W, WATER_H) : null;
   const causticsGen = renderer ? new CausticsGenerator(new THREE.PlaneGeometry(2, 2, isPhone ? 48 : 64, isPhone ? 48 : 64), isPhone ? 256 : 512) : null;
 
-  // Crisp planar reflection render target capturing 360° volumetric sky, dunes, palms, AND 3D shore plants
   const isPortrait = typeof window !== 'undefined' && window.innerHeight > window.innerWidth;
   const reflW = isPhone ? (isPortrait ? 160 : 256) : 384;
   const reflH = isPhone ? (isPortrait ? 288 : 144) : 216;
@@ -517,19 +532,22 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
     uniform sampler2D uWaterSim;
     out vec3 vWorldPos;
     out vec4 vClipPos;
+    out float vViewZ;
     out float vDepth;
     out vec2 vSimUv;
     void main() {
       vDepth = aDepth;
       vSimUv = uv;
       vec3 p = position;
-      float waveMask = smoothstep(0.0, 0.28, aDepth);
+      // Only deform vertices safely inside the pond so the shoreline stays locked flush against the sand
+      float waveMask = smoothstep(0.08, 0.45, aDepth);
       vec4 sim = texture(uWaterSim, uv);
-      // 100% pure GPGPU wave height deformation (zero fake sine bobbing)
       p.y += sim.r * 0.16 * waveMask;
       vec4 worldPos = modelMatrix * vec4(p, 1.0);
+      vec4 mvPos = viewMatrix * worldPos;
       vWorldPos = worldPos.xyz;
-      vClipPos = projectionMatrix * viewMatrix * worldPos;
+      vViewZ = -mvPos.z;
+      vClipPos = projectionMatrix * mvPos;
       gl_Position = vClipPos;
     }
   `;
@@ -539,14 +557,14 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
     uniform sampler2D uWaterSim;
     uniform sampler2D uCausticsMap;
     uniform sampler2D uReflectionMap;
-    uniform sampler2D uSandDiff;
-    uniform sampler2D uDuneRippleNor;
+    uniform sampler2D uSceneColor;
     uniform vec3 uSunDir;
     uniform float uTime;
     uniform float uReflectStrength;
 
     in vec3 vWorldPos;
     in vec4 vClipPos;
+    in float vViewZ;
     in float vDepth;
     in vec2 vSimUv;
     out vec4 fragColor;
@@ -554,34 +572,40 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
     vec3 srgbToLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
 
     void main() {
-      float depth = max(vDepth, 0.0);
-      if (depth <= 0.002) discard;
+      vec2 ndc = (vClipPos.xy / vClipPos.w) * 0.5 + 0.5;
+      vec2 screenUv = clamp(ndc, vec2(0.002), vec2(0.998));
+
+      // Exact per-pixel background scene sample (RGB = real rendered underwater land, A = linear depth)
+      vec4 bgCenter = texture(uSceneColor, screenUv);
+      // Exact physical ray path length through the water column from surface to actual rendered seabed!
+      float trueWaterPath = max(0.0, bgCenter.a - vViewZ);
+      // Estimate vertical water depth from ray path & view elevation
+      vec3 V = normalize(cameraPosition - vWorldPos);
+      float vertDepth = trueWaterPath * max(abs(V.y), 0.25);
 
       // 100% PURE GPGPU WAVE NORMALS — ZERO fake procedural micro-ripple noise textures!
       vec4 sim = texture(uWaterSim, clamp(vSimUv, vec2(0.005), vec2(0.995)));
-      vec2 simN = sim.ba * smoothstep(0.02, 0.24, depth);
-      vec3 N = normalize(vec3(simN.x * 1.25, 1.0, simN.y * 1.25));
-      vec3 V = normalize(cameraPosition - vWorldPos);
+      vec2 simN = sim.ba * smoothstep(0.02, 0.25, vertDepth);
+      vec3 N = normalize(vec3(simN.x * 1.28, 1.0, simN.y * 1.28));
       vec3 L = normalize(uSunDir);
 
-      // 1. PURE PHYSICAL REFRACTION OF UNDERWATER SAND BED + REAL WATER-SIM CAUSTICS
-      // Snell's Law refraction through colorless water (IOR = 1.333)
+      // 1. TRUE PHYSICAL REFRACTION OF THE ACTUAL RENDERED UNDERWATER LAND (SNELL'S LAW)
+      // Refract screen-space sample proportionally to wave slope & optical water depth,
+      // guarded against sampling foreground objects above the water surface!
       vec3 refrView = refract(-V, N, 1.0 / 1.333);
-      float viewPath = depth / max(0.32, abs(refrView.y));
-      vec2 refrXZ = vWorldPos.xz + refrView.xz * min(viewPath, 2.4) * 0.85;
+      vec2 refrOffset = (vec2(simN.x, simN.y) * 0.055 + refrView.xz * 0.0045) * smoothstep(0.02, 0.35, vertDepth);
+      vec2 refrUv = clamp(screenUv + refrOffset, vec2(0.002), vec2(0.998));
+      vec4 bgRefr = texture(uSceneColor, refrUv);
+      // Depth-safety guard: only use refracted sample if it is actually underwater (behind water surface)
+      bool validRefr = bgRefr.a > (vViewZ + 0.008);
+      vec3 underwaterLand = validRefr ? bgRefr.rgb : bgCenter.rgb;
+      float optPath = validRefr ? max(0.0, bgRefr.a - vViewZ) : trueWaterPath;
 
-      // Submerged desert sand bed in LINEAR space (uSandDiff is sRGB -> GPU auto-decodes to linear)
-      vec3 scanBed = texture(uSandDiff, refrXZ * 0.48).rgb;
-      float bedRip = (texture(uDuneRippleNor, refrXZ * 0.26).x - 0.5) * 0.14;
-      vec3 wetSandLin = srgbToLinear(mix(vec3(0.72, 0.56, 0.38), vec3(0.86, 0.72, 0.52), smoothstep(0.02, 0.42, depth)));
-      vec3 submergedSand = mix(wetSandLin, scanBed * vec3(1.12, 0.96, 0.74), 0.46) + vec3(bedRip * 0.08);
-      // Warm golden-hour direct sun illumination on the submerged pond bed
-      submergedSand *= (0.82 + 0.35 * max(L.y, 0.0));
-
-      // Exact Water-Sim CausticsGenerator ONLY (zero fake analytic sine caustics!)
+      // Exact Water-Sim CausticsGenerator projected onto the real refracted seabed
+      vec2 refrXZ = vWorldPos.xz + refrView.xz * min(optPath, 2.4) * 0.78;
       vec3 causLight = normalize(vec3(L.x * 0.35, max(0.78, L.y + 0.52), L.z * 0.35));
       vec3 refrLight = refract(-causLight, vec3(0.0, 1.0, 0.0), 1.0 / 1.333);
-      vec2 refrSimUv = vec2(refrXZ.x / 26.0 + 0.5, 0.5 - (refrXZ.y - 2.0) / 22.0);
+      vec2 refrSimUv = vec2(refrXZ.x / 30.0 + 0.5, 0.5 - (refrXZ.y - 2.0) / 26.0);
       vec2 poolXZ = vec2(refrSimUv.x * 2.0 - 1.0, 1.0 - refrSimUv.y * 2.0);
       vec2 causticsUv = clamp((poolXZ - refrLight.xz / refrLight.y) * 0.5 + 0.5, vec2(0.02), vec2(0.98));
       float shift = 0.0008;
@@ -589,50 +613,43 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
       float cG = texture(uCausticsMap, causticsUv).r;
       float cB = texture(uCausticsMap, causticsUv - shift).r;
       vec3 rawCaus = max(vec3(0.0), vec3(cR, cG, cB) - 0.236);
-      vec3 softCaus = (rawCaus * 1.25) / (vec3(1.0) + rawCaus * 2.25);
-      float simInner = smoothstep(0.09, 0.18, min(min(vSimUv.x, 1.0 - vSimUv.x), min(vSimUv.y, 1.0 - vSimUv.y)));
-      vec3 causticLin = softCaus * srgbToLinear(vec3(1.0, 0.90, 0.70)) * exp(-depth * 0.32) * smoothstep(0.05, 0.28, depth) * simInner;
-      submergedSand += causticLin;
+      vec3 softCaus = (rawCaus * 1.35) / (vec3(1.0) + rawCaus * 2.25);
+      float simInner = smoothstep(0.08, 0.16, min(min(vSimUv.x, 1.0 - vSimUv.x), min(vSimUv.y, 1.0 - vSimUv.y)));
+      vec3 causticLin = softCaus * srgbToLinear(vec3(1.0, 0.90, 0.70)) * exp(-optPath * 0.28) * smoothstep(0.04, 0.26, optPath) * simInner;
 
-      // 2. COLORLESS WATER — BEER-LAMBERT UNDERWATER LIGHT ABSORPTION & VOLUME FOG ONLY
-      // Pure water has zero surface albedo color. Red light absorbs fastest with optical path length,
-      // while green & blue penetrate deeper and softly scatter inside the underwater fog volume.
-      vec3 sigmaA = vec3(0.92, 0.28, 0.20);
-      vec3 transmittance = exp(-viewPath * sigmaA);
-      // Underwater volumetric absorption fog illuminated by depth-attenuated golden sun & sky light
-      float sunDepthAtten = exp(-depth * 0.45);
-      vec3 underwaterFog = srgbToLinear(vec3(0.05, 0.26, 0.30)) * (0.38 + 0.62 * sunDepthAtten);
-      vec3 refractedCol = submergedSand * transmittance + underwaterFog * (vec3(1.0) - transmittance);
+      // 2. PHYSICAL COLOR ABSORPTION (BEER-LAMBERT LAW) + UNDERWATER VOLUMETRIC FOG
+      // Pure water is colorless and transparent: red wavelengths absorb fastest, green moderate, blue slowest.
+      // As optical path length increases, underwater land shifts naturally into sunlit turquoise-teal underwater fog.
+      vec3 sigmaA = vec3(0.76, 0.18, 0.14);
+      vec3 absorption = exp(-optPath * sigmaA);
+      // Physical underwater volume fog (depth-attenuated in-scattered sunlight + sky ambient)
+      float fogExtinction = 1.0 - exp(-optPath * 0.26);
+      float sunPenetration = exp(-vertDepth * 0.28);
+      vec3 underwaterFogCol = srgbToLinear(vec3(0.08, 0.44, 0.48)) * (0.48 + 0.52 * sunPenetration);
+      vec3 transmitted = (underwaterLand + causticLin) * absorption;
+      vec3 refractedCol = mix(transmitted, underwaterFogCol, fogExtinction * 0.68);
 
       // 3. REAL PLANAR REFLECTION OF 360° VOLUMETRIC SKY, DUNES, PALMS & ALL 3D PLANTS (LINEAR HDR)
-      vec2 ndc = (vClipPos.xy / vClipPos.w) * 0.5 + 0.5;
-      vec2 reflShift = vec2(simN.x * 0.26, simN.y * 0.40) * smoothstep(0.02, 0.24, depth);
-      vec2 baseUV = clamp(vec2(ndc.x, 1.0 - ndc.y) + reflShift, vec2(0.003), vec2(0.997));
-      vec3 reflCol = texture(uReflectionMap, baseUV).rgb;
+      vec2 reflShift = vec2(simN.x * 0.26, simN.y * 0.40) * smoothstep(0.02, 0.22, vertDepth);
+      vec2 reflUv = clamp(vec2(ndc.x, 1.0 - ndc.y) + reflShift, vec2(0.003), vec2(0.997));
+      vec3 reflCol = texture(uReflectionMap, reflUv).rgb;
 
       // 4. TRUE DIELECTRIC SCHLICK FRESNEL (IOR 1.333 -> F0 = 0.02, pow 5.0)
+      // At steep angles: ~98% transparent refracting real underwater land + absorption fog.
+      // At grazing angles: smooth glassy mirror reflection of sky & environment.
+      // At exact waterline (optPath -> 0): merges 100% seamlessly into wet sand with ZERO gap!
       float NoV = clamp(dot(N, V), 0.0, 1.0);
       float fresnel = (0.02 + 0.98 * pow(1.0 - NoV, 5.0)) * uReflectStrength;
-      // Attenuate reflection smoothly at the ultra-shallow meniscus (< 12cm) so water merges into wet sand
-      float shallowRefl = smoothstep(0.01, 0.18, depth);
-      float reflWeight = clamp(fresnel * shallowRefl, 0.0, 0.96);
-
-      // Smooth physical depth-feathered water body alpha:
-      // In the shallows (0..32cm), real underlying terrain (with real plant shadows & wet sand)
-      // shows directly through colorless water while Beer-Lambert absorption & Fresnel reflection
-      // build organically with depth — zero "pasted sticker" seam!
-      float bodyAlpha = smoothstep(0.0, 0.34, depth);
-      float finalAlpha = clamp(max(bodyAlpha, reflWeight * smoothstep(0.004, 0.08, depth)), 0.0, 1.0);
-      // Avoid premultiply darkening when reflection dominates ultra-shallow edge
-      vec3 color = mix(refractedCol, reflCol, reflWeight / max(finalAlpha, 0.001) * clamp(finalAlpha, 0.0, 1.0));
+      float shoreFade = smoothstep(0.0, 0.065, optPath);
+      vec3 color = mix(refractedCol, reflCol, clamp(fresnel * shoreFade, 0.0, 0.96));
 
       // Crisp physical sun specular glint on GPGPU wave slopes
       vec3 H = normalize(L + V);
       float NoH = max(dot(N, H), 0.0);
-      float sunSpec = pow(NoH, 320.0) * 2.2 + pow(NoH, 48.0) * 0.06;
-      color += srgbToLinear(vec3(1.0, 0.86, 0.58)) * sunSpec * smoothstep(0.02, 0.16, depth);
+      float sunSpec = pow(NoH, 320.0) * 2.2 + pow(NoH, 48.0) * 0.05;
+      color += srgbToLinear(vec3(1.0, 0.86, 0.58)) * sunSpec * smoothstep(0.02, 0.14, optPath);
 
-      fragColor = vec4(max(color, vec3(0.0)), finalAlpha);
+      fragColor = vec4(max(color, vec3(0.0)), 1.0);
     }
   `;
 
@@ -644,13 +661,13 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
       uWaterSim: { value: gpgpu ? gpgpu.getTexture() : null },
       uCausticsMap: { value: causticsGen ? causticsGen.getTexture() : null },
       uReflectionMap: { value: reflectTarget.texture },
-      uSandDiff: { value: REAL_SCANS.sandDiff },
-      uDuneRippleNor: { value: REAL_SCANS.duneRippleNor },
+      uSceneColor: { value: null },
       uSunDir: { value: sunDir.clone() },
       uTime: { value: 0.0 },
       uReflectStrength: { value: 1.0 },
     },
-    transparent: true,
+    transparent: false,
+    depthTest: true,
     depthWrite: false,
   });
 
