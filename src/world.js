@@ -52,7 +52,7 @@ function createSkyDome(sunDir, isPhone = false) {
     }
   `;
   const mesh = new THREE.Mesh(
-    new THREE.SphereGeometry(260, 48, 32),
+    new THREE.SphereGeometry(260, 24, 16),
     new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader,
@@ -73,7 +73,7 @@ function createSkyDome(sunDir, isPhone = false) {
 }
 
 function createDesertTerrain(sunDir, isPhone = false) {
-  const geometry = new THREE.PlaneGeometry(230, 185, isPhone ? 96 : 128, isPhone ? 80 : 104);
+  const geometry = new THREE.PlaneGeometry(230, 185, isPhone ? 72 : 112, isPhone ? 60 : 92);
   geometry.rotateX(-Math.PI * 0.5);
   geometry.translate(0.0, 0.0, -52.0);
 
@@ -340,7 +340,7 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
   // Oversize water plane (30x26) so it extends cleanly into the surrounding desert banks;
   // hardware Z-buffer depthTest clips it at the EXACT rendered terrain intersection (ZERO gaps!)
   const WATER_W = 30.0, WATER_H = 26.0, WATER_CZ = 2.0;
-  const segs = isPhone ? 52 : 72;
+  const segs = isPhone ? 40 : 60;
   const geometry = new THREE.PlaneGeometry(WATER_W, WATER_H, segs, segs);
   geometry.rotateX(-Math.PI * 0.5);
   geometry.translate(0.0, WATER_LEVEL, WATER_CZ);
@@ -352,12 +352,12 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
   }
   geometry.setAttribute('aDepth', new THREE.BufferAttribute(depths, 1));
 
-  const gpgpu = renderer ? new GPGPUWater(renderer, isPhone ? 192 : 256, WATER_W, WATER_H) : null;
-  const causticsGen = renderer ? new CausticsGenerator(new THREE.PlaneGeometry(2, 2, isPhone ? 48 : 64, isPhone ? 48 : 64), isPhone ? 256 : 512) : null;
+  const gpgpu = renderer ? new GPGPUWater(renderer, isPhone ? 160 : 224, WATER_W, WATER_H) : null;
+  const causticsGen = renderer ? new CausticsGenerator(new THREE.PlaneGeometry(2, 2, isPhone ? 36 : 56, isPhone ? 36 : 56), isPhone ? 192 : 384) : null;
 
   const isPortrait = typeof window !== 'undefined' && window.innerHeight > window.innerWidth;
-  const reflW = isPhone ? (isPortrait ? 160 : 256) : 384;
-  const reflH = isPhone ? (isPortrait ? 288 : 144) : 216;
+  const reflW = isPhone ? (isPortrait ? 128 : 224) : 320;
+  const reflH = isPhone ? (isPortrait ? 224 : 128) : 180;
   const reflectTarget = new THREE.WebGLRenderTarget(reflW, reflH, {
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
@@ -515,14 +515,14 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
   mesh.updateMatrix();
 
   // 3D Ballistic Micro-Droplet Water Spray
-  const MAX_SPRAY = 900;
+  const MAX_SPRAY = isPhone ? 320 : 600;
   const sprayPos = new Float32Array(MAX_SPRAY * 3);
   const sprayVel = new Float32Array(MAX_SPRAY * 3);
   const sprayLife = new Float32Array(MAX_SPRAY);
   const sprayMaxLife = new Float32Array(MAX_SPRAY);
   const spraySize = new Float32Array(MAX_SPRAY);
   for (let i = 0; i < MAX_SPRAY; i++) { sprayPos[i * 3 + 1] = -99.0; sprayLife[i] = 0.0; sprayMaxLife[i] = 1.0; spraySize[i] = 0.0; }
-  let sprayCursor = 0;
+  let sprayCursor = 0, activeSprayCount = 0;
 
   const sprayGeo = new THREE.BufferGeometry();
   sprayGeo.setAttribute('position', new THREE.BufferAttribute(sprayPos, 3));
@@ -600,17 +600,18 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
       sprayVel[idx * 3 + 2] = Math.sin(ang) * spd + dirZ * 0.85;
       const maxL = 0.42 + Math.random() * 0.48;
       sprayMaxLife[idx] = maxL;
+      if (sprayLife[idx] <= 0.0) activeSprayCount++;
       sprayLife[idx] = 1.0;
       spraySize[idx] = (0.75 + Math.random() * 1.35) * (0.75 + energy * 0.30);
     }
   }
 
   function updateSpray(dt) {
+    if (activeSprayCount <= 0) return;
     const step = Math.min(dt, 0.05);
-    let anyActive = false;
+    let remaining = 0;
     for (let i = 0; i < MAX_SPRAY; i++) {
       if (sprayLife[i] <= 0.0) continue;
-      anyActive = true;
       sprayLife[i] = Math.max(0.0, sprayLife[i] - step / sprayMaxLife[i]);
       sprayVel[i * 3]     *= (1.0 - step * 0.65);
       sprayVel[i * 3 + 1] -= 6.4 * step;
@@ -618,16 +619,17 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
       sprayPos[i * 3]     += sprayVel[i * 3] * step;
       sprayPos[i * 3 + 1] += sprayVel[i * 3 + 1] * step;
       sprayPos[i * 3 + 2] += sprayVel[i * 3 + 2] * step;
-      if (sprayPos[i * 3 + 1] < WATER_LEVEL - 0.02) {
+      if (sprayPos[i * 3 + 1] < WATER_LEVEL - 0.02 || sprayLife[i] <= 0.0) {
         sprayLife[i] = 0.0;
         sprayPos[i * 3 + 1] = -99.0;
+      } else {
+        remaining++;
       }
     }
-    if (anyActive) {
-      sprayGeo.attributes.position.needsUpdate = true;
-      sprayGeo.attributes.aLife.needsUpdate = true;
-      sprayGeo.attributes.aSize.needsUpdate = true;
-    }
+    activeSprayCount = remaining;
+    sprayGeo.attributes.position.needsUpdate = true;
+    sprayGeo.attributes.aLife.needsUpdate = true;
+    sprayGeo.attributes.aSize.needsUpdate = true;
   }
 
   // Seed 2 gentle initial ambient ripples on boot
@@ -678,7 +680,7 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
         if (Math.abs(a[i] - b[i]) > 1e-5) { camMoved = true; break; }
       }
     }
-    const idleStride = isPhone ? 6 : 4;
+    const idleStride = isPhone ? 12 : 8;
     if (!camMoved && (reflFrame++ % idleStride) !== 0) return;
     prevCamMat.copy(camera.matrixWorld);
     hasFirstRefl = true;
@@ -713,7 +715,7 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
     addWakeWorld,
     setReflectExclude: (obj) => { reflectExclude = obj; },
     setSkyReflUniform: (u) => { skyReflUniform = u; },
-    dispose: () => { if (gpgpu) gpgpu.dispose(); if (causticsGen) causticsGen.dispose(); reflectTarget.dispose(); },
+    dispose: () => { if (gpgpu) gpgpu.dispose(); if (causticsGen) causticsGen.dispose(); reflectTarget.dispose(); geometry.dispose(); material.dispose(); sprayGeo.dispose(); sprayMat.dispose(); },
   };
 }
 

@@ -67,12 +67,30 @@ REAL_DEM_TEX.needsUpdate = true;
 const _texLoader = new THREE.TextureLoader();
 _texLoader.setCrossOrigin('anonymous');
 
+const _IS_PHONE_ASSET = typeof navigator !== 'undefined' && (
+  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
+  || (typeof window !== 'undefined' && Math.min(window.innerWidth || 999, window.innerHeight || 999) <= 640)
+);
+
 export function loadRealScanTex(url, isColor = true, repX = 1, repY = 1) {
-  const tex = _texLoader.load(url);
+  const tex = _texLoader.load(url, (loaded) => {
+    // Downscale 1K PBR scans to 512x512 on mobile (-75% texture RAM & VRAM)
+    const img = loaded.image;
+    if (_IS_PHONE_ASSET && img && img.width > 512 && typeof document !== 'undefined') {
+      const c = document.createElement('canvas');
+      c.width = 512; c.height = 512;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, 512, 512);
+        loaded.image = c;
+        loaded.needsUpdate = true;
+      }
+    }
+  });
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repX, repY);
-  tex.anisotropy = 4;
+  tex.anisotropy = _IS_PHONE_ASSET ? 1 : 2;
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   return tex;
 }
@@ -235,7 +253,7 @@ function makeCanvasTex(canvas, isColor = true, rx = 1, ry = 1) {
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
-  tex.anisotropy = 4;
+  tex.anisotropy = _IS_PHONE_ASSET ? 1 : 2;
   tex.wrapS = rx !== 1 ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   tex.wrapT = ry !== 1 ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   if (rx !== 1 || ry !== 1) tex.repeat.set(rx, ry);
