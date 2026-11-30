@@ -172,7 +172,7 @@ function OasisApp() {
   const [windAmp, setWindAmp] = useState(0.16);
   const [reflectStrength, setReflectStrength] = useState(0.95);
   const [exposure, setExposure] = useState(1.06);
-  const [cameraGoal, setCameraGoal] = useState(null);
+  const cameraGoalRef = useRef(null);
   const [soundOn, setSoundOn] = useState(false);
   const [orbitLocked, setOrbitLocked] = useState(true);
   const [goldenScrub, setGoldenScrub] = useState(0.5);
@@ -528,7 +528,7 @@ function OasisApp() {
     const waterPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(WATER_LEVEL));
     const waterHit = new THREE.Vector3();
     let rippleCursor = 0, wakeCursor = 0, lastWakeMs = 0, lastHitX = 999, lastHitZ = 999, lastPtrX = 0, lastPtrY = 0;
-    let scrubWindBoost = 0, targetParallaxX = 0, targetParallaxY = 0, curParallaxX = 0, curParallaxY = 0;
+    let scrubWindBoost = 0;
     let isDraggingOrbit = false, waterElapsed = 0, downX = 0, downY = 0;
 
     function intersectWater(clientX, clientY) {
@@ -580,7 +580,6 @@ function OasisApp() {
       const speed = Math.min(1.0, Math.hypot(dx, dy) * (isTouch ? 16.0 : 12.0));
       lastPtrX = hit.nx; lastPtrY = hit.ny;
       scrubWindBoost = Math.min(0.28, scrubWindBoost + speed * 0.14);
-      if (!isDraggingOrbit) { targetParallaxX = hit.nx * 0.18; targetParallaxY = hit.ny * 0.08; }
       audioEngine.updateScrub(speed);
 
       if (hit.x !== null) {
@@ -654,54 +653,38 @@ function OasisApp() {
     water.material.uniforms.uSceneColor.value = refractRT.texture;
     waterMatRef.current = water.material;
 
-    let rafId = 0, lastTime = performance.now(), smoothDt = 0.016, dprCooldown = 0, dprScale = 1.0;
+    let rafId = 0, lastTime = performance.now();
     const animate = (now) => {
       rafId = requestAnimationFrame(animate);
-      const dt = Math.min((now - lastTime) * 0.001, 0.05);
+      const dt = Math.min(Math.max((now - lastTime) * 0.001, 0.0), 0.05);
       lastTime = now;
       waterElapsed += dt;
       scrubWindBoost = Math.max(0, scrubWindBoost - dt * 0.18);
       if (windRef.current) windRef.current.uWindAmp.value = Math.min(0.48, windAmp + scrubWindBoost);
-      curParallaxX += (targetParallaxX - curParallaxX) * Math.min(1, dt * 4.0);
-      curParallaxY += (targetParallaxY - curParallaxY) * Math.min(1, dt * 4.0);
+      if (cameraGoalRef.current) {
+        const g = cameraGoalRef.current;
+        g.t = Math.min(1, g.t + dt * 2.4);
+        const ease = 1 - Math.pow(1 - g.t, 3);
+        camera.position.lerpVectors(g.startPos, g.endPos, ease);
+        controls.target.lerpVectors(g.startTgt, g.endTgt, ease);
+        if (g.t >= 1) cameraGoalRef.current = null;
+      }
       sky.update(dt);
-      palms.update(now * 0.001);
+      palms.update(waterElapsed);
       controls.update();
-      if (!isDraggingOrbit && (Math.abs(curParallaxX) > 0.0005 || Math.abs(curParallaxY) > 0.0005)) {
-        camera.position.x += curParallaxX * 0.02;
-        camera.position.y += curParallaxY * 0.015;
-      }
       water.mesh.update(renderer, scene, camera, dt);
-      moteMat.uniforms.uTime.value = now * 0.001;
-      mistMat.uniforms.uTime.value = now * 0.001;
+      moteMat.uniforms.uTime.value = waterElapsed;
+      mistMat.uniforms.uTime.value = waterElapsed;
       renderWithPostFX();
-      // Adaptive DPR governor: keeps low-end mobile GPUs smooth without losing sharpness on fast GPUs
-      smoothDt = smoothDt * 0.92 + dt * 0.08;
-      dprCooldown = Math.max(0, dprCooldown - dt);
-      if (dprCooldown <= 0 && waterElapsed > 2.5) {
-        const baseDpr = getDpr();
-        let nextScale = dprScale;
-        if (smoothDt > 0.032 && dprScale > 0.78) nextScale = Math.max(0.78, dprScale - 0.12);
-        else if (smoothDt < 0.019 && dprScale < 1.0) nextScale = Math.min(1.0, dprScale + 0.08);
-        if (Math.abs(nextScale - dprScale) > 0.01) {
-          dprScale = nextScale;
-          curDpr = baseDpr * dprScale;
-          const cw = container.clientWidth || window.innerWidth, ch = container.clientHeight || window.innerHeight;
-          renderer.setPixelRatio(curDpr);
-          renderer.setSize(cw, ch, false);
-          const nW = Math.max(1, Math.round(cw * curDpr)), nH = Math.max(1, Math.round(ch * curDpr));
-          postRT.setSize(nW, nH);
-          refractRT.setSize(nW, nH);
-          postMat.uniforms.uTexelSize.value.set(1.0 / nW, 1.0 / nH);
-          dprCooldown = 1.8;
-        }
-      }
     };
     rafId = requestAnimationFrame(animate);
 
+    let lastResizeW = width, lastResizeH = height;
     const onResize = () => {
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
+      if (w === lastResizeW && h === lastResizeH) return;
+      lastResizeW = w; lastResizeH = h;
       camera.aspect = w / h; camera.updateProjectionMatrix();
       curDpr = getDpr();
       renderer.setPixelRatio(curDpr);
@@ -730,23 +713,7 @@ function OasisApp() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!cameraGoal || !cameraRef.current || !controlsRef.current) return;
-    const cam = cameraRef.current, ctrl = controlsRef.current;
-    const startPos = cam.position.clone(), endPos = new THREE.Vector3(...cameraGoal.pos);
-    const startTgt = ctrl.target.clone(), endTgt = new THREE.Vector3(...cameraGoal.target);
-    let t = 0, id = 0;
-    const step = () => {
-      t = Math.min(1, t + 0.05);
-      const ease = 1 - Math.pow(1 - t, 3);
-      cam.position.lerpVectors(startPos, endPos, ease);
-      ctrl.target.lerpVectors(startTgt, endTgt, ease);
-      ctrl.update();
-      if (t < 1) id = requestAnimationFrame(step);
-    };
-    id = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(id);
-  }, [cameraGoal]);
+
 
   useEffect(() => { if (controlsRef.current) controlsRef.current.enabled = !orbitLocked; }, [orbitLocked]);
   useEffect(() => { if (windRef.current) windRef.current.uWindAmp.value = windAmp; }, [windAmp]);
@@ -862,7 +829,18 @@ function OasisApp() {
                 className: `preset-btn ${activePreset === key ? 'active' : ''}`,
                 whileHover: { scale: 1.03 }, whileTap: { scale: 0.95 },
                 transition: { type: 'spring', stiffness: 440, damping: 26 },
-                onClick: () => { setActivePreset(key); setCameraGoal(preset); },
+                onClick: () => {
+                  setActivePreset(key);
+                  if (cameraRef.current && controlsRef.current) {
+                    cameraGoalRef.current = {
+                      startPos: cameraRef.current.position.clone(),
+                      endPos: new THREE.Vector3(...preset.pos),
+                      startTgt: controlsRef.current.target.clone(),
+                      endTgt: new THREE.Vector3(...preset.target),
+                      t: 0,
+                    };
+                  }
+                },
               },
               preset.label
             )
