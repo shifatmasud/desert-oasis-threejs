@@ -186,8 +186,7 @@ function OasisApp() {
     const height = container.clientHeight || window.innerHeight || 768;
 
     const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
-    const isMobileDev = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || Math.min(window.innerWidth || 1280, window.innerHeight || 720) <= 520;
-    const getDpr = () => Math.min(window.devicePixelRatio || 1, isMobileDev ? 1.0 : 1.2);
+    const getDpr = () => Math.min(window.devicePixelRatio || 1, 1.2);
     let curDpr = getDpr();
     renderer.setPixelRatio(curDpr);
     renderer.setSize(width, height);
@@ -224,13 +223,13 @@ function OasisApp() {
 
     const sunLight = new THREE.DirectionalLight('#ffc97a', 4.25);
     sunLight.position.copy(SUN_DIRECTION).multiplyScalar(68);
-    sunLight.target.position.set(2.0, 0.0, 2.5);
+    sunLight.target.position.set(0.0, 0.0, 2.5);
     sunLight.castShadow = true;
-    sunLight.shadow.mapSize.set(1024, 1024);
-    sunLight.shadow.radius = 2.2;
-    sunLight.shadow.bias = -0.0004;
-    sunLight.shadow.normalBias = 0.03;
-    Object.assign(sunLight.shadow.camera, { left: -24, right: 24, top: 18, bottom: -16, near: 30, far: 115 });
+    sunLight.shadow.mapSize.set(1536, 1536);
+    sunLight.shadow.radius = 2.0;
+    sunLight.shadow.bias = -0.00035;
+    sunLight.shadow.normalBias = 0.02;
+    Object.assign(sunLight.shadow.camera, { left: -22, right: 22, top: 20, bottom: -18, near: 28, far: 115 });
     scene.add(sunLight);
     scene.add(sunLight.target);
 
@@ -249,7 +248,6 @@ function OasisApp() {
     const water = createOasisWater(SUN_DIRECTION, renderer);
     const foliage = createOasisFoliage(null, renderer, palms.windUniforms);
     scene.add(foliage.group);
-    water.setReflectExclude(foliage.group);
     water.setSkyReflUniform(sky.material.uniforms.uFastRefl);
     renderer.shadowMap.needsUpdate = true;
 
@@ -271,7 +269,7 @@ function OasisApp() {
     moteGeo.setAttribute('aSize', new THREE.BufferAttribute(moteSize, 1));
     const moteMat = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      uniforms: { uTime: { value: 0.0 }, uPixelRatio: { value: curDpr } },
+      uniforms: { uTime: { value: 0.0 }, uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) } },
       vertexShader: /* glsl */ `
         in float aSeed; in float aSize;
         uniform float uTime; uniform float uPixelRatio;
@@ -380,7 +378,7 @@ function OasisApp() {
           if (centerDepth < 90.0) {
             float occ = 0.0;
             float aoRad = clamp(0.015 * (14.0 / max(centerDepth, 3.0)), 0.004, 0.020);
-            float ang0 = ign * 1.570796;
+            float ang0 = 0.392699;
             float ca = cos(ang0), sa = sin(ang0);
             mat2 rot = mat2(ca, -sa, sa, ca);
             vec2 aoDirs[4] = vec2[4](vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0));
@@ -404,7 +402,7 @@ function OasisApp() {
 
             float microShadow = 0.0;
             for (int s = 0; s < 4; s++) {
-              float t = (float(s) + 0.35 + ign * 0.65) / 4.0;
+              float t = (float(s) + 0.65) / 4.0;
               vec2 rayUv = vUv + sunRayDir * (t * microMaxR);
               if (rayUv.x < 0.002 || rayUv.x > 0.998 || rayUv.y < 0.002 || rayUv.y > 0.998) break;
               float rayDepth = getLinearDepth(rayUv);
@@ -414,7 +412,7 @@ function OasisApp() {
             }
             float macroShadow = 0.0;
             for (int s = 0; s < 4; s++) {
-              float t = (float(s) + 0.40 + ign * 0.60) / 4.0;
+              float t = (float(s) + 0.70) / 4.0;
               vec2 rayUv = vUv + sunRayDir * (microMaxR + t * (macroMaxR - microMaxR));
               if (rayUv.x < 0.002 || rayUv.x > 0.998 || rayUv.y < 0.002 || rayUv.y > 0.998) break;
               float rayDepth = getLinearDepth(rayUv);
@@ -428,7 +426,7 @@ function OasisApp() {
 
           vec2 sunPos = uSunScreenPos;
           vec2 deltaUv = (vUv - sunPos) * (0.92 / 10.0);
-          vec2 sampleUv = vUv - deltaUv * (ign * 0.85);
+          vec2 sampleUv = vUv - deltaUv * 0.45;
           float illumDecay = 1.0;
           vec3 godrays = vec3(0.0);
           for (int i = 0; i < 10; i++) {
@@ -463,6 +461,7 @@ function OasisApp() {
 
           col *= 1.0 - dot(vUv - 0.5, vUv - 0.5) * 0.24;
           col *= 1.42;
+          // Stephen Hill ACES RRT+ODT fitted matrix (gokayfem/glsl-studies 02_dune_sea.glsl)
           const mat3 acesM1 = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
           const mat3 acesM2 = mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
           vec3 av = acesM1 * col;
@@ -619,6 +618,7 @@ function OasisApp() {
       moteMat.uniforms.uTime.value = now * 0.001;
       mistMat.uniforms.uTime.value = now * 0.001;
       renderWithPostFX();
+      // Adaptive DPR governor: keeps low-end mobile GPUs smooth without losing sharpness on fast GPUs
       smoothDt = smoothDt * 0.92 + dt * 0.08;
       dprCooldown = Math.max(0, dprCooldown - dt);
       if (dprCooldown <= 0 && waterElapsed > 2.5) {
@@ -645,7 +645,7 @@ function OasisApp() {
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
       camera.aspect = w / h; camera.updateProjectionMatrix();
-      curDpr = getDpr() * dprScale;
+      curDpr = getDpr();
       renderer.setPixelRatio(curDpr);
       renderer.setSize(w, h);
       const nW = Math.max(1, Math.round(w * curDpr)), nH = Math.max(1, Math.round(h * curDpr));
