@@ -229,7 +229,7 @@ function OasisApp() {
     sunLight.position.copy(SUN_DIRECTION).multiplyScalar(68);
     sunLight.target.position.set(0.0, 0.0, 2.5);
     sunLight.castShadow = true;
-    sunLight.shadow.mapSize.set(isPhone ? 1024 : 1536, isPhone ? 1024 : 1536);
+    sunLight.shadow.mapSize.set(isPhone ? 768 : 1280, isPhone ? 768 : 1280);
     sunLight.shadow.radius = 2.0;
     sunLight.shadow.bias = -0.00035;
     sunLight.shadow.normalBias = 0.02;
@@ -255,7 +255,7 @@ function OasisApp() {
     water.setSkyReflUniform(sky.material.uniforms.uFastRefl);
     renderer.shadowMap.needsUpdate = true;
 
-    const moteCount = 240;
+    const moteCount = isPhone ? 120 : 180;
     const motePos = new Float32Array(moteCount * 3);
     const moteSeed = new Float32Array(moteCount);
     const moteSize = new Float32Array(moteCount);
@@ -346,7 +346,8 @@ function OasisApp() {
     postRT.depthTexture.type = THREE.UnsignedIntType;
 
     // Real-scene refraction buffer (RGB = linear opaque underwater scene, A = linear view depth)
-    const refractRT = new THREE.WebGLRenderTarget(rtW, rtH, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: THREE.HalfFloatType, depthBuffer: false });
+    const refScale = isPhone ? 0.75 : 1.0;
+    const refractRT = new THREE.WebGLRenderTarget(Math.max(1, Math.round(rtW * refScale)), Math.max(1, Math.round(rtH * refScale)), { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: THREE.HalfFloatType, depthBuffer: false });
     const refractCopyScene = new THREE.Scene();
     const refractCopyCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     const refractCopyMat = new THREE.ShaderMaterial({
@@ -406,7 +407,6 @@ function OasisApp() {
           vec3 baseCol = texture(tDiffuse, vUv).rgb;
           float centerDepth = getLinearDepth(vUv);
 
-          float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
           if (centerDepth < 90.0) {
             float occ = 0.0;
             float aoRad = clamp(0.015 * (14.0 / max(centerDepth, 3.0)), 0.004, 0.020);
@@ -433,7 +433,7 @@ function OasisApp() {
             float maxThick  = 0.36  + centerDepth * 0.045;
 
             float microShadow = 0.0;
-            int ssSteps = uLowEnd > 0.5 ? 2 : 4;
+            int ssSteps = uLowEnd > 0.5 ? 1 : 3;
             for (int s = 0; s < 4; s++) {
               if (s >= ssSteps) break;
               float t = (float(s) + 0.65) / float(ssSteps);
@@ -460,7 +460,7 @@ function OasisApp() {
           }
 
           vec2 sunPos = uSunScreenPos;
-          int grSteps = uLowEnd > 0.5 ? 6 : 10;
+          int grSteps = uLowEnd > 0.5 ? 4 : 8;
           vec2 deltaUv = (vUv - sunPos) * (0.92 / float(grSteps));
           vec2 sampleUv = vUv - deltaUv * 0.45;
           float illumDecay = 1.0;
@@ -488,13 +488,15 @@ function OasisApp() {
 
           vec2 off = uTexelSize * 4.2;
           vec3 bloom = vec3(0.0);
-          vec2 taps[4] = vec2[4](vec2(0.85, 0.85), vec2(-0.85, 0.85), vec2(0.85, -0.85), vec2(-0.85, -0.85));
+          vec2 taps[4] = vec2[4](vec2(0.85, 0.85), vec2(-0.85, -0.85), vec2(-0.85, 0.85), vec2(0.85, -0.85));
+          int bTaps = uLowEnd > 0.5 ? 2 : 4;
           for (int j = 0; j < 4; j++) {
+            if (j >= bTaps) break;
             vec3 bs = texture(tDiffuse, clamp(vUv + taps[j] * off, vec2(0.002), vec2(0.998))).rgb;
             float bl = dot(bs, vec3(0.299, 0.587, 0.114));
             bloom += bs * smoothstep(0.66, 1.15, bl);
           }
-          col += (bloom * 0.25) * vec3(1.0, 0.86, 0.68) * uBloomWeight;
+          col += (bloom / float(bTaps)) * vec3(1.0, 0.86, 0.68) * uBloomWeight;
 
           col *= 1.0 - dot(vUv - 0.5, vUv - 0.5) * 0.24;
           col *= 1.42;
@@ -531,8 +533,9 @@ function OasisApp() {
     let scrubWindBoost = 0;
     let isDraggingOrbit = false, waterElapsed = 0, downX = 0, downY = 0;
 
+    let cachedRect = renderer.domElement.getBoundingClientRect();
     function intersectWater(clientX, clientY) {
-      const rect = renderer.domElement.getBoundingClientRect();
+      const rect = cachedRect;
       if (!rect.width || !rect.height) return null;
       const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
       const ny = -((clientY - rect.top) / rect.height) * 2 + 1;
@@ -601,6 +604,7 @@ function OasisApp() {
 
     const domEl = renderer.domElement;
     const onPointerDown = (e) => {
+      cachedRect = renderer.domElement.getBoundingClientRect();
       isDraggingOrbit = true; downX = e.clientX; downY = e.clientY;
       const hit = intersectWater(e.clientX, e.clientY);
       if (hit && hit.x !== null) { lastHitX = hit.x; lastHitZ = hit.z; lastPtrX = hit.nx; lastPtrY = hit.ny; }
@@ -611,7 +615,8 @@ function OasisApp() {
       lastHitX = 999; lastHitZ = 999;
     };
     const onPointerCancel = () => { isDraggingOrbit = false; lastHitX = 999; lastHitZ = 999; };
-    const onPointerMove = (e) => { handleWakeTrail(e.clientX, e.clientY, e.pointerType === 'touch'); };
+    let lastMoveMs = 0;
+    const onPointerMove = (e) => { const t = performance.now(); if (t - lastMoveMs < 16) return; lastMoveMs = t; handleWakeTrail(e.clientX, e.clientY, e.pointerType === 'touch'); };
     domEl.addEventListener('pointerdown', onPointerDown, { passive: true });
     window.addEventListener('pointerup', onPointerUp, { passive: true });
     window.addEventListener('pointercancel', onPointerCancel, { passive: true });
@@ -653,8 +658,20 @@ function OasisApp() {
     water.material.uniforms.uSceneColor.value = refractRT.texture;
     waterMatRef.current = water.material;
 
-    let rafId = 0, lastTime = performance.now();
+    let rafId = 0, lastTime = performance.now(), tabHidden = false;
+    const onVisibility = () => {
+      tabHidden = document.hidden;
+      if (tabHidden) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      } else if (!disposed && !rafId) {
+        lastTime = performance.now();
+        rafId = requestAnimationFrame(animate);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     const animate = (now) => {
+      if (tabHidden || disposed) { rafId = 0; return; }
       rafId = requestAnimationFrame(animate);
       const dt = Math.min(Math.max((now - lastTime) * 0.001, 0.0), 0.05);
       lastTime = now;
@@ -691,14 +708,16 @@ function OasisApp() {
       renderer.setSize(w, h);
       const nW = Math.max(1, Math.round(w * curDpr)), nH = Math.max(1, Math.round(h * curDpr));
       postRT.setSize(nW, nH);
-      refractRT.setSize(nW, nH);
+      refractRT.setSize(Math.max(1, Math.round(nW * refScale)), Math.max(1, Math.round(nH * refScale)));
       postMat.uniforms.uTexelSize.value.set(1.0 / nW, 1.0 / nH);
+      cachedRect = renderer.domElement.getBoundingClientRect();
     };
     window.addEventListener('resize', onResize);
 
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('resize', onResize);
       domEl.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointerup', onPointerUp);
@@ -706,7 +725,11 @@ function OasisApp() {
       window.removeEventListener('pointercancel', onPointerCancel);
       audioEngine.dispose();
       controls.dispose();
+      postRT.dispose();
       refractRT.dispose();
+      moteGeo.dispose(); moteMat.dispose();
+      mistGeo.dispose(); mistMat.dispose();
+      postMat.dispose(); refractCopyMat.dispose();
       water.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) container.removeChild(renderer.domElement);
