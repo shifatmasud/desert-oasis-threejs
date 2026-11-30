@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { WATER_LEVEL, SUN_DIRECTION, clamp, smoothstep, REAL_SCANS, REAL_DEM_TEX, getTerrainHeight, getBasinSignedDistance } from './assets.js';
 import { GPGPUWater, CausticsGenerator } from './gpgpuWater.js';
 
-function createSkyDome(sunDir) {
+function createSkyDome(sunDir, isPhone = false) {
   const vertexShader = /* glsl */ `
     out vec3 vWorldDir;
     void main() {
@@ -16,6 +16,8 @@ function createSkyDome(sunDir) {
     uniform vec3 uSunDir;
     uniform float uTime;
     uniform float uFastRefl;
+    uniform float uCloudSteps;
+    uniform float uLightSteps;
     in vec3 vWorldDir;
     out vec4 fragColor;
 
@@ -144,7 +146,7 @@ function createSkyDome(sunDir) {
         float tStart = raySphereTop(dir, R_EARTH, R_BOT);
         float tEnd   = raySphereTop(dir, R_EARTH, R_TOP);
         float marchLen = min(tEnd - tStart, 26.0);
-        int maxSteps = uFastRefl > 0.5 ? 5 : 16;
+        int maxSteps = uFastRefl > 0.5 ? 4 : int(uCloudSteps);
         float dt = marchLen / float(maxSteps);
 
         float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -171,7 +173,9 @@ function createSkyDome(sunDir) {
             float lightOD = 0.0;
             if (uFastRefl < 0.5) {
               float lStep = 1.25;
+              int maxL = int(uLightSteps);
               for (int l = 1; l <= 3; l++) {
+                if (l > maxL) break;
                 float stepDist = float(l) * lStep * (1.0 + float(l) * 0.18);
                 vec3 lp = p + sunD * stepDist;
                 float lh = clamp((length(lp) - R_BOT) / (R_TOP - R_BOT), 0.0, 1.0);
@@ -215,7 +219,7 @@ function createSkyDome(sunDir) {
       glslVersion: THREE.GLSL3,
       vertexShader,
       fragmentShader,
-      uniforms: { uSunDir: { value: sunDir.clone() }, uTime: { value: 0.0 }, uFastRefl: { value: 0.0 } },
+      uniforms: { uSunDir: { value: sunDir.clone() }, uTime: { value: 0.0 }, uFastRefl: { value: 0.0 }, uCloudSteps: { value: isPhone ? 10.0 : 12.0 }, uLightSteps: { value: isPhone ? 2.0 : 3.0 } },
       side: THREE.BackSide,
       depthWrite: false,
       fog: false,
@@ -230,8 +234,8 @@ function createSkyDome(sunDir) {
   return mesh;
 }
 
-function createDesertTerrain(sunDir) {
-  const geometry = new THREE.PlaneGeometry(230, 185, 128, 104);
+function createDesertTerrain(sunDir, isPhone = false) {
+  const geometry = new THREE.PlaneGeometry(230, 185, isPhone ? 96 : 128, isPhone ? 80 : 104);
   geometry.rotateX(-Math.PI * 0.5);
   geometry.translate(0.0, 0.0, -52.0);
 
@@ -480,9 +484,10 @@ function createDesertTerrain(sunDir) {
   return mesh;
 }
 
-function createOasisWater(sunDir, renderer) {
+function createOasisWater(sunDir, renderer, isPhone = false) {
   const WATER_W = 26.0, WATER_H = 22.0, WATER_CZ = 2.0;
-  const geometry = new THREE.PlaneGeometry(WATER_W, WATER_H, 72, 72);
+  const segs = isPhone ? 48 : 64;
+  const geometry = new THREE.PlaneGeometry(WATER_W, WATER_H, segs, segs);
   geometry.rotateX(-Math.PI * 0.5);
   geometry.translate(0.0, WATER_LEVEL, WATER_CZ);
 
@@ -493,11 +498,14 @@ function createOasisWater(sunDir, renderer) {
   }
   geometry.setAttribute('aDepth', new THREE.BufferAttribute(depths, 1));
 
-  const gpgpu = renderer ? new GPGPUWater(renderer, 256, WATER_W, WATER_H) : null;
-  const causticsGen = renderer ? new CausticsGenerator(new THREE.PlaneGeometry(2, 2, 64, 64), 512) : null;
+  const gpgpu = renderer ? new GPGPUWater(renderer, isPhone ? 192 : 256, WATER_W, WATER_H) : null;
+  const causticsGen = renderer ? new CausticsGenerator(new THREE.PlaneGeometry(2, 2, isPhone ? 48 : 64, isPhone ? 48 : 64), isPhone ? 256 : 512) : null;
 
   // Crisp planar reflection render target capturing 360° volumetric sky, dunes, palms, AND 3D shore plants
-  const reflectTarget = new THREE.WebGLRenderTarget(384, 216, {
+  const isPortrait = typeof window !== 'undefined' && window.innerHeight > window.innerWidth;
+  const reflW = isPhone ? (isPortrait ? 160 : 256) : 384;
+  const reflH = isPhone ? (isPortrait ? 288 : 144) : 216;
+  const reflectTarget = new THREE.WebGLRenderTarget(reflW, reflH, {
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     type: THREE.HalfFloatType,
@@ -670,7 +678,7 @@ function createOasisWater(sunDir, renderer) {
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    uniforms: { uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 1.2) } },
+    uniforms: { uPixelRatio: { value: isPhone ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.2) } },
     vertexShader: /* glsl */ `
       in float aLife;
       in float aSize;
@@ -803,7 +811,8 @@ function createOasisWater(sunDir, renderer) {
       }
     }
 
-    if ((reflFrame++ & 1) !== 0) return;
+    const reflStride = isPhone ? 3 : 2;
+    if ((reflFrame++ % reflStride) !== 0) return;
     reflectCam.copy(camera);
     reflectCam.position.y = 2.0 * WATER_LEVEL - camera.position.y;
     camera.getWorldDirection(lookDir);

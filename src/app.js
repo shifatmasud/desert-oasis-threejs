@@ -186,7 +186,11 @@ function OasisApp() {
     const height = container.clientHeight || window.innerHeight || 768;
 
     const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
-    const getDpr = () => Math.min(window.devicePixelRatio || 1, 1.2);
+    const isPhone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
+      || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
+      || Math.min(window.innerWidth || width, window.innerHeight || height) <= 768;
+    // Shade Device Lab hard rule: phone DPR strictly 1.0 (Galaxy M02s Adreno 506); desktop capped 1.2
+    const getDpr = () => (isPhone ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.2));
     let curDpr = getDpr();
     renderer.setPixelRatio(curDpr);
     renderer.setSize(width, height);
@@ -225,7 +229,7 @@ function OasisApp() {
     sunLight.position.copy(SUN_DIRECTION).multiplyScalar(68);
     sunLight.target.position.set(0.0, 0.0, 2.5);
     sunLight.castShadow = true;
-    sunLight.shadow.mapSize.set(1536, 1536);
+    sunLight.shadow.mapSize.set(isPhone ? 1024 : 1536, isPhone ? 1024 : 1536);
     sunLight.shadow.radius = 2.0;
     sunLight.shadow.bias = -0.00035;
     sunLight.shadow.normalBias = 0.02;
@@ -237,15 +241,15 @@ function OasisApp() {
     bounceLight.position.set(14, 6, 22);
     scene.add(bounceLight);
 
-    const sky = createSkyDome(SUN_DIRECTION);
+    const sky = createSkyDome(SUN_DIRECTION, isPhone);
     scene.add(sky);
-    scene.add(createDesertTerrain(SUN_DIRECTION));
+    scene.add(createDesertTerrain(SUN_DIRECTION, isPhone));
     const palms = createPalmGrove(SUN_DIRECTION, renderer);
     impostorUniformsRef.current = [...(palms.impostorUniformsList || [])];
     scene.add(palms.group);
     windRef.current = palms.windUniforms;
 
-    const water = createOasisWater(SUN_DIRECTION, renderer);
+    const water = createOasisWater(SUN_DIRECTION, renderer, isPhone);
     const foliage = createOasisFoliage(null, renderer, palms.windUniforms);
     scene.add(foliage.group);
     water.setSkyReflUniform(sky.material.uniforms.uFastRefl);
@@ -269,7 +273,7 @@ function OasisApp() {
     moteGeo.setAttribute('aSize', new THREE.BufferAttribute(moteSize, 1));
     const moteMat = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      uniforms: { uTime: { value: 0.0 }, uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) } },
+      uniforms: { uTime: { value: 0.0 }, uPixelRatio: { value: isPhone ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.2) } },
       vertexShader: /* glsl */ `
         in float aSeed; in float aSize;
         uniform float uTime; uniform float uPixelRatio;
@@ -351,6 +355,7 @@ function OasisApp() {
         uTexelSize:    { value: new THREE.Vector2(1.0 / rtW, 1.0 / rtH) },
         uGodrayWeight: { value: 0.52 },
         uBloomWeight:  { value: 0.22 },
+        uLowEnd:       { value: isPhone ? 1.0 : 0.0 },
       },
       vertexShader: /* glsl */ `out vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
       fragmentShader: /* glsl */ `
@@ -361,6 +366,7 @@ function OasisApp() {
         uniform vec2 uTexelSize;
         uniform float uGodrayWeight;
         uniform float uBloomWeight;
+        uniform float uLowEnd;
         in vec2 vUv;
         out vec4 fragColor;
 
@@ -401,8 +407,10 @@ function OasisApp() {
             float maxThick  = 0.36  + centerDepth * 0.045;
 
             float microShadow = 0.0;
+            int ssSteps = uLowEnd > 0.5 ? 2 : 4;
             for (int s = 0; s < 4; s++) {
-              float t = (float(s) + 0.65) / 4.0;
+              if (s >= ssSteps) break;
+              float t = (float(s) + 0.65) / float(ssSteps);
               vec2 rayUv = vUv + sunRayDir * (t * microMaxR);
               if (rayUv.x < 0.002 || rayUv.x > 0.998 || rayUv.y < 0.002 || rayUv.y > 0.998) break;
               float rayDepth = getLinearDepth(rayUv);
@@ -412,7 +420,8 @@ function OasisApp() {
             }
             float macroShadow = 0.0;
             for (int s = 0; s < 4; s++) {
-              float t = (float(s) + 0.70) / 4.0;
+              if (s >= ssSteps) break;
+              float t = (float(s) + 0.70) / float(ssSteps);
               vec2 rayUv = vUv + sunRayDir * (microMaxR + t * (macroMaxR - microMaxR));
               if (rayUv.x < 0.002 || rayUv.x > 0.998 || rayUv.y < 0.002 || rayUv.y > 0.998) break;
               float rayDepth = getLinearDepth(rayUv);
@@ -425,11 +434,13 @@ function OasisApp() {
           }
 
           vec2 sunPos = uSunScreenPos;
-          vec2 deltaUv = (vUv - sunPos) * (0.92 / 10.0);
+          int grSteps = uLowEnd > 0.5 ? 6 : 10;
+          vec2 deltaUv = (vUv - sunPos) * (0.92 / float(grSteps));
           vec2 sampleUv = vUv - deltaUv * 0.45;
           float illumDecay = 1.0;
           vec3 godrays = vec3(0.0);
           for (int i = 0; i < 10; i++) {
+            if (i >= grSteps) break;
             sampleUv -= deltaUv;
             vec2 clampedUv = clamp(sampleUv, vec2(0.002), vec2(0.998));
             vec3 s = texture(tDiffuse, clampedUv).rgb;
@@ -440,7 +451,7 @@ function OasisApp() {
             godrays += s * skyPass * illumDecay;
             illumDecay *= 0.84;
           }
-          godrays *= (1.0 / 10.0);
+          godrays *= (1.0 / float(grSteps));
           vec2 toSun = vUv - sunPos;
           float sunDist = length(toSun);
           float radialFalloff = smoothstep(1.25, 0.0, sunDist);
@@ -524,6 +535,7 @@ function OasisApp() {
         triangles: lastMainTris,
         programs: renderer.info.programs ? renderer.info.programs.length : 0,
         dpr: renderer.getPixelRatio(),
+        isPhone,
       }),
     };
 

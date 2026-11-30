@@ -14,7 +14,7 @@ import { SUN_DIRECTION, getTerrainHeight, getBasinSignedDistance, createRng } fr
 // =========================================================================
 
 function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms, canopyBlend = 0.36, specBoost = 0.44) {
-  mat.customProgramCacheKey = () => `oasis-3d-bot-sss-v71-${canopyBlend.toFixed(2)}-${specBoost.toFixed(2)}`;
+  mat.customProgramCacheKey = () => 'oasis-3d-bot-sss-v72';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = { value: sunDirVec.clone() };
     shader.uniforms.uSssCol = { value: new THREE.Color(sssHex) };
