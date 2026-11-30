@@ -16,103 +16,14 @@ function createSkyDome(sunDir, isPhone = false) {
     uniform vec3 uSunDir;
     uniform float uTime;
     uniform float uFastRefl;
-    uniform float uCloudSteps;
-    uniform float uLightSteps;
     in vec3 vWorldDir;
     out vec4 fragColor;
 
-    // 3D Hash without Sine (David Hoskins) — banding-free across 360° spherical shell
-    float hash31(vec3 p) {
-      p = fract(p * 0.1031);
-      p += dot(p, p.yzx + 33.33);
-      return fract((p.x + p.y) * p.z);
-    }
-    float noise3D(vec3 p) {
-      vec3 i = floor(p), f = fract(p);
-      f = f * f * (3.0 - 2.0 * f);
-      float n000 = hash31(i + vec3(0,0,0));
-      float n100 = hash31(i + vec3(1,0,0));
-      float n010 = hash31(i + vec3(0,1,0));
-      float n110 = hash31(i + vec3(1,1,0));
-      float n001 = hash31(i + vec3(0,0,1));
-      float n101 = hash31(i + vec3(1,0,1));
-      float n011 = hash31(i + vec3(0,1,1));
-      float n111 = hash31(i + vec3(1,1,1));
-      float nx00 = mix(n000, n100, f.x);
-      float nx10 = mix(n010, n110, f.x);
-      float nx01 = mix(n001, n101, f.x);
-      float nx11 = mix(n011, n111, f.x);
-      return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
-    }
-    // 3D Billow puff (inverted ridge = puffy cauliflower cumulus domes)
-    float billow3D(vec3 p) {
-      float n = 1.0 - abs(noise3D(p) * 2.0 - 1.0);
-      return n * n;
-    }
-    float billowFbm3D(vec3 p) {
-      float v = 0.54 * billow3D(p);
-      p = p * 2.06 + vec3(11.3, 7.1, 17.7);
-      v += 0.28 * billow3D(p);
-      p = p * 2.08 + vec3(5.9, 13.4, 9.2);
-      v += 0.14 * billow3D(p);
-      return v;
-    }
-    float billowFbmLight3D(vec3 p) {
-      float v = 0.66 * billow3D(p);
-      p = p * 2.06 + vec3(11.3, 7.1, 17.7);
-      v += 0.34 * billow3D(p);
-      return v;
-    }
-    // Dual-lobe Henyey-Greenstein volumetric phase function
     float phaseHG(float mu, float g) {
       float d = 1.0 + g * g - 2.0 * g * clamp(mu, -1.0, 1.0);
       return (1.0 - g * g) / (12.5663706 * d * sqrt(d));
     }
     vec3 srgbToLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
-
-    // Ray-sphere intersection from planet surface (0, R_EARTH, 0) against concentric atmosphere shell R
-    float raySphereTop(vec3 dir, float R_earth, float R_shell) {
-      float b = R_earth * dir.y;
-      float c = R_earth * R_earth - R_shell * R_shell;
-      return -b + sqrt(max(0.0, b * b - c));
-    }
-
-    // True 3D sculpted volumetric cumulus density across full 360° planetary shell (h in [0..1])
-    float sampleCloud3D(vec3 pos, float h) {
-      vec3 wind = vec3(uTime * 0.048, 0.0, -uTime * 0.018);
-      vec3 q = pos * 0.19 + wind;
-      // Macro 3D weather clusters with distinct open golden-hour sky gaps between cloud banks
-      float w1 = noise3D(q * 0.34 + vec3(2.4, 0.0, -1.8));
-      float w2 = noise3D(q * 0.72 - vec3(4.1, 0.0, 3.2));
-      float weather = 0.62 * w1 + 0.38 * w2;
-      float cov = smoothstep(0.39, 0.74, weather);
-      if (cov <= 0.001) return 0.0;
-
-      // Cumulus vertical profile: crisp flat condensation base, towering mid-domes, rounded tops
-      float topLimit = mix(0.46, 0.98, cov);
-      float hGrad = smoothstep(0.0, 0.14, h) * smoothstep(topLimit, topLimit * 0.50, h);
-      if (hGrad <= 0.001) return 0.0;
-
-      // 3D billowing cumulus puffs + Nyquist-clean wispy edge erosion (zero slicing bands)
-      float baseShape = billowFbm3D(q * 1.05 + vec3(0.0, -h * 0.30, 0.0));
-      float detailErode = billow3D(q * 2.10 + vec3(0.0, h * 1.4, 0.0));
-      float d = cov * hGrad * 2.05 - (1.0 - baseShape) * 0.58 - (1.0 - detailErode) * 0.20;
-      return clamp(d * 2.10, 0.0, 1.0);
-    }
-
-    float sampleCloudLight3D(vec3 pos, float h) {
-      vec3 wind = vec3(uTime * 0.048, 0.0, -uTime * 0.018);
-      vec3 q = pos * 0.19 + wind;
-      float weather = 0.62 * noise3D(q * 0.34 + vec3(2.4, 0.0, -1.8))
-                    + 0.38 * noise3D(q * 0.72 - vec3(4.1, 0.0, 3.2));
-      float cov = smoothstep(0.38, 0.74, weather);
-      if (cov <= 0.001) return 0.0;
-      float topLimit = mix(0.46, 0.98, cov);
-      float hGrad = smoothstep(0.0, 0.14, h) * smoothstep(topLimit, topLimit * 0.50, h);
-      if (hGrad <= 0.001) return 0.0;
-      float baseShape = billow3D(q * 1.05 + vec3(0.0, -h * 0.30, 0.0));
-      return clamp((cov * hGrad * 2.05 - (1.0 - baseShape) * 0.60) * 2.10, 0.0, 1.0);
-    }
 
     void main() {
       vec3 dir = normalize(vWorldDir);
@@ -120,7 +31,7 @@ function createSkyDome(sunDir, isPhone = false) {
       float y = max(0.001, dir.y);
       float mu = dot(dir, sunD);
 
-      // Physical twilight-limb Rayleigh/Ozone golden-hour gradient across full 360° dome
+      // Clean, grain-free golden-hour desert twilight sky (Rayleigh + Ozone + Mie solar aureole)
       vec3 colHorizon  = srgbToLinear(vec3(0.955, 0.818, 0.715));
       vec3 colRose     = srgbToLinear(vec3(0.848, 0.705, 0.688));
       vec3 colLavender = srgbToLinear(vec3(0.738, 0.642, 0.678));
@@ -137,79 +48,6 @@ function createSkyDome(sunDir, isPhone = false) {
       float sunAzim = smoothstep(-0.2, 0.95, mu);
       skyCol += srgbToLinear(vec3(1.0, 0.86, 0.62)) * (sunAzim * 0.48 + clamp(hgMie * 0.44, 0.0, 0.68)) * horizonBelt;
 
-      // TRUE 360° 3D RAYMARCHED VOLUMETRIC CLOUDS (full upper hemisphere: front, back, sides, zenith)
-      if (dir.y > 0.010) {
-        const float R_EARTH  = 420.0;
-        const float R_BOT    = 423.0;
-        const float R_TOP    = 427.6;
-
-        float tStart = raySphereTop(dir, R_EARTH, R_BOT);
-        float tEnd   = raySphereTop(dir, R_EARTH, R_TOP);
-        float marchLen = min(tEnd - tStart, 26.0);
-        int maxSteps = uFastRefl > 0.5 ? 4 : int(uCloudSteps);
-        float dt = marchLen / float(maxSteps);
-
-        float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        float hJit = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
-        float t = tStart + dt * (0.25 + 0.50 * hJit);
-
-        // Dual-lobe HG phase: strong golden silver-lining forward scatter + soft back-scatter
-        float phase = mix(phaseHG(mu, 0.76), phaseHG(mu, -0.28), 0.30) * 4.5;
-        vec3 sunCol   = srgbToLinear(vec3(1.00, 0.87, 0.64)) * 2.75;
-        vec3 ambTop   = srgbToLinear(vec3(0.92, 0.78, 0.74)) * 0.94;
-        vec3 ambBelly = srgbToLinear(vec3(0.36, 0.30, 0.45)) * 0.70;
-        vec3 sandGlow = srgbToLinear(vec3(0.92, 0.68, 0.46)) * 0.26;
-
-        vec3 accumLight = vec3(0.0);
-        float transmittance = 1.0;
-
-        for (int i = 0; i < 16; i++) {
-          if (i >= maxSteps) break;
-          vec3 p = vec3(0.0, R_EARTH, 0.0) + dir * t;
-          float h = clamp((length(p) - R_BOT) / (R_TOP - R_BOT), 0.0, 1.0);
-          float dens = sampleCloud3D(p - vec3(0.0, R_EARTH, 0.0), h);
-
-          if (dens > 0.004) {
-            float lightOD = 0.0;
-            if (uFastRefl < 0.5) {
-              float lStep = 1.25;
-              int maxL = int(uLightSteps);
-              for (int l = 1; l <= 3; l++) {
-                if (l > maxL) break;
-                float stepDist = float(l) * lStep * (1.0 + float(l) * 0.18);
-                vec3 lp = p + sunD * stepDist;
-                float lh = clamp((length(lp) - R_BOT) / (R_TOP - R_BOT), 0.0, 1.0);
-                if (lh < 1.0) {
-                  lightOD += sampleCloudLight3D(lp - vec3(0.0, R_EARTH, 0.0), lh) * lStep;
-                }
-              }
-            } else {
-              lightOD = dens * (1.0 - h) * 1.45;
-            }
-            // Multi-scattering approximation (2-octave Beer-Lambert + Schneider powder sugar effect)
-            float beer1  = exp(-lightOD * 1.55);
-            float beer2  = exp(-lightOD * 0.40) * 0.44;
-            float powder = 1.0 - exp(-lightOD * 2.65);
-            float direct = max(beer1 * (0.52 + powder * 1.35), beer2);
-
-            // Height-based self-shadowing: bright golden-lit tops, cool lavender bellies + warm sand bounce
-            vec3 ambLight = mix(ambBelly + sandGlow * (1.0 - h), ambTop, smoothstep(0.08, 0.85, h));
-            vec3 stepLight = sunCol * direct * (0.42 + phase) + ambLight;
-
-            float stepExt = dens * dt * 0.50;
-            float stepTrans = exp(-stepExt);
-            // Energy-conserving analytical step integration
-            accumLight += transmittance * stepLight * (1.0 - stepTrans);
-            transmittance *= stepTrans;
-            if (transmittance < 0.025) break;
-          }
-          t += dt;
-        }
-
-        // Aerial perspective atmospheric blending toward the distant 360° horizon
-        float horizFade = smoothstep(0.010, 0.10, dir.y) * exp(-tStart * 0.0085);
-        skyCol = mix(skyCol, accumLight + skyCol * transmittance, horizFade);
-      }
       fragColor = vec4(max(skyCol, vec3(0.0)) * 0.94, 1.0);
     }
   `;
@@ -219,7 +57,7 @@ function createSkyDome(sunDir, isPhone = false) {
       glslVersion: THREE.GLSL3,
       vertexShader,
       fragmentShader,
-      uniforms: { uSunDir: { value: sunDir.clone() }, uTime: { value: 0.0 }, uFastRefl: { value: 0.0 }, uCloudSteps: { value: isPhone ? 10.0 : 12.0 }, uLightSteps: { value: isPhone ? 2.0 : 3.0 } },
+      uniforms: { uSunDir: { value: sunDir.clone() }, uTime: { value: 0.0 }, uFastRefl: { value: 0.0 } },
       side: THREE.BackSide,
       depthWrite: false,
       fog: false,

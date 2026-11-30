@@ -21,8 +21,11 @@
     .scrub-dock {
       position: fixed;
       bottom: 14px;
-      left: 50%;
-      transform: translateX(-50%);
+      left: 0;
+      right: 0;
+      width: fit-content;
+      max-width: calc(100vw - 24px);
+      margin-inline: auto;
       z-index: 20;
       display: flex;
       align-items: center;
