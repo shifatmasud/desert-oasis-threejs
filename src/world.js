@@ -353,8 +353,8 @@ function createDesertTerrain(sunDir) {
         #include <roughnessmap_fragment>
         float scanRough = texture2D(uSandRough, vTerrainWorldPos.xz * 0.16).r;
         roughnessFactor = clamp(roughnessFactor * mix(0.85, 1.08, scanRough), 0.16, 0.96);
-        float wetGloss = pow(1.0 - smoothstep(-0.06, 0.52, vTerrainWorldPos.y), 1.45);
-        roughnessFactor = mix(roughnessFactor, 0.14, wetGloss * 0.88);
+        float wetGloss = pow(1.0 - smoothstep(-0.04, 0.38, vTerrainWorldPos.y), 1.35);
+        roughnessFactor = mix(roughnessFactor, 0.10, wetGloss * 0.92);
       `)
       .replace('#include <normal_fragment_maps>', /* glsl */ `
         #include <normal_fragment_maps>
@@ -429,19 +429,18 @@ function createDesertTerrain(sunDir) {
           float sparkle = step(0.990, glintNoise) * smoothstep(0.25, 0.7, ndl) * (1.0 - smoothstep(10.0, 52.0, length(cameraPosition - vTerrainWorldPos)));
           reflectedLight.directSpecular += vec3(1.0, 0.88, 0.65) * sparkle * 0.42;
 
-          float shoreNoise = sNoise(vTerrainWorldPos.xz * 0.90) * 0.04;
-          float pondProx = 0.22 + 0.78 * smoothstep(-6.0, 1.0, vTerrainWorldPos.z);
+          // Real porous desert sand capillary wicking: water soaks ~0.35-0.55m up the beach slope
+          float shoreNoise = (sNoise(vTerrainWorldPos.xz * 0.75) - 0.5) * 0.085 + (sNoise(vTerrainWorldPos.xz * 2.4) - 0.5) * 0.032;
           float wetY = vTerrainWorldPos.y - shoreNoise;
-          float dampBand = pow(1.0 - smoothstep(-0.02, 0.24, wetY), 1.35) * smoothstep(-0.40, -0.02, vTerrainWorldPos.y) * pondProx;
+          // Continuous wet darkening from submerged bed (-0.6m) through waterline (0.0m) up to dry sand (+0.38m)
+          float dampBand = (1.0 - smoothstep(-0.04, 0.36, wetY)) * smoothstep(-2.4, -0.08, vTerrainWorldPos.y);
+          float soakCore = (1.0 - smoothstep(-0.02, 0.14, wetY)) * smoothstep(-2.4, -0.04, vTerrainWorldPos.y);
           vec3 vDir = normalize(cameraPosition - vTerrainWorldPos);
-          float wetFresnel = 0.10 + 0.55 * pow(1.0 - clamp(dot(vec3(0.0, 1.0, 0.0), vDir), 0.0, 1.0), 2.8);
-          // Warm glossy damp-amber sand collar instead of chalky grey-beige
-          reflectedLight.directDiffuse *= (1.0 - dampBand * 0.34);
-          reflectedLight.indirectDiffuse = mix(
-            reflectedLight.indirectDiffuse * (1.0 - dampBand * 0.18),
-            vec3(0.44, 0.30, 0.20),
-            dampBand * (0.22 + wetFresnel * 0.28)
-          );
+          float wetFresnel = 0.04 + 0.72 * pow(1.0 - clamp(dot(vec3(0.0, 1.0, 0.0), vDir), 0.0, 1.0), 4.0);
+          // Water-filled sand pores darken diffuse albedo ~45% and add subtle wet sky sheen
+          reflectedLight.directDiffuse *= (1.0 - dampBand * 0.34 - soakCore * 0.16);
+          reflectedLight.indirectDiffuse *= (1.0 - dampBand * 0.28 - soakCore * 0.14);
+          reflectedLight.indirectSpecular += vec3(0.88, 0.72, 0.58) * soakCore * wetFresnel * 0.28;
 
           float dryBeachSun = smoothstep(0.06, 0.20, wetY) * smoothstep(5.0, 9.8, vTerrainWorldPos.z);
           reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.26, 0.16, 0.05) * dryBeachSun;
@@ -606,18 +605,26 @@ function createOasisWater(sunDir, renderer) {
       // 4. TRUE DIELECTRIC SCHLICK FRESNEL (IOR 1.333 -> F0 = 0.02, pow 5.0)
       float NoV = clamp(dot(N, V), 0.0, 1.0);
       float fresnel = (0.02 + 0.98 * pow(1.0 - NoV, 5.0)) * uReflectStrength;
-      vec3 color = mix(refractedCol, reflCol, clamp(fresnel, 0.02, 0.96));
+      // Attenuate reflection smoothly at the ultra-shallow meniscus (< 12cm) so water merges into wet sand
+      float shallowRefl = smoothstep(0.01, 0.18, depth);
+      float reflWeight = clamp(fresnel * shallowRefl, 0.0, 0.96);
+
+      // Smooth physical depth-feathered water body alpha:
+      // In the shallows (0..32cm), real underlying terrain (with real plant shadows & wet sand)
+      // shows directly through colorless water while Beer-Lambert absorption & Fresnel reflection
+      // build organically with depth — zero "pasted sticker" seam!
+      float bodyAlpha = smoothstep(0.0, 0.34, depth);
+      float finalAlpha = clamp(max(bodyAlpha, reflWeight * smoothstep(0.004, 0.08, depth)), 0.0, 1.0);
+      // Avoid premultiply darkening when reflection dominates ultra-shallow edge
+      vec3 color = mix(refractedCol, reflCol, reflWeight / max(finalAlpha, 0.001) * clamp(finalAlpha, 0.0, 1.0));
 
       // Crisp physical sun specular glint on GPGPU wave slopes
       vec3 H = normalize(L + V);
       float NoH = max(dot(N, H), 0.0);
       float sunSpec = pow(NoH, 320.0) * 2.2 + pow(NoH, 48.0) * 0.06;
-      color += srgbToLinear(vec3(1.0, 0.86, 0.58)) * sunSpec * smoothstep(0.02, 0.14, depth);
+      color += srgbToLinear(vec3(1.0, 0.86, 0.58)) * sunSpec * smoothstep(0.02, 0.16, depth);
 
-      // Clean crystal-clear shoreline edge anti-aliasing (zero fake white painted foam ring!)
-      float edgeAA = max(0.006, fwidth(depth) * 1.15);
-      float alpha = smoothstep(0.0, edgeAA + 0.005, depth);
-      fragColor = vec4(max(color, vec3(0.0)), alpha);
+      fragColor = vec4(max(color, vec3(0.0)), finalAlpha);
     }
   `;
 
