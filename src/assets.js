@@ -69,18 +69,8 @@ _texLoader.setCrossOrigin('anonymous');
 
 const _IS_PHONE_ASSET = typeof navigator !== 'undefined' && (
   /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
-  || (typeof window !== 'undefined' && Math.min(window.innerWidth || 999, window.innerHeight || 999) <= 640)
+  || (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
 );
-
-function makePlaceholderTex(r, g, b, isColor = true) {
-  const data = new Uint8Array([r, g, b, 255]);
-  const t = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
-  t.wrapS = THREE.RepeatWrapping;
-  t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  t.needsUpdate = true;
-  return t;
-}
 
 export function loadRealScanTex(url, isColor = true, repX = 1, repY = 1) {
   const tex = new THREE.Texture();
@@ -92,13 +82,11 @@ export function loadRealScanTex(url, isColor = true, repX = 1, repY = 1) {
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
-
   const targetSize = _IS_PHONE_ASSET ? 256 : 512;
-  // Async off-main-thread decode & resize via createImageBitmap (zero main-thread long tasks!)
   if (typeof fetch === 'function' && typeof createImageBitmap === 'function') {
     fetch(url, { mode: 'cors' })
       .then((res) => (res.ok ? res.blob() : null))
-      .then((blob) => blob ? createImageBitmap(blob, { resizeWidth: targetSize, resizeHeight: targetSize, resizeQuality: 'medium' }) : null)
+      .then((blob) => blob ? createImageBitmap(blob, { resizeWidth: targetSize, resizeHeight: targetSize, resizeQuality: 'high' }) : null)
       .then((bmp) => {
         if (!bmp) return;
         tex.image = bmp;
@@ -106,24 +94,16 @@ export function loadRealScanTex(url, isColor = true, repX = 1, repY = 1) {
       })
       .catch(() => {});
   } else {
-    _texLoader.load(url, (loaded) => {
-      tex.image = loaded.image;
-      tex.needsUpdate = true;
-    });
+    _texLoader.load(url, (loaded) => { tex.image = loaded.image; tex.needsUpdate = true; });
   }
   return tex;
 }
 
-const _neutralNor = makePlaceholderTex(128, 128, 255, false);
-const _neutralRough = makePlaceholderTex(220, 220, 220, false);
-
 export const REAL_SCANS = {
   sandDiff:      loadRealScanTex(REAL_SCAN_URIS.sandDiff, true, 1, 1),
-  sandNor:       _neutralNor,
-  sandRough:     _neutralRough,
+  sandNor:       loadRealScanTex(REAL_SCAN_URIS.sandNor, false, 1, 1),
   duneRippleNor: loadRealScanTex(REAL_SCAN_URIS.duneRippleNor, false, 1, 1),
   barkDiff:      loadRealScanTex(REAL_SCAN_URIS.barkDiff, true, 1, 5),
-  barkNor:       _IS_PHONE_ASSET ? _neutralNor : loadRealScanTex(REAL_SCAN_URIS.barkNor, false, 1, 5),
 };
 
 export const REAL_3D_PLANT_URLS = {

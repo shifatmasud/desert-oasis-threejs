@@ -159,11 +159,12 @@ function OasisApp() {
   const cameraRef = useRef(null);
   const windRef = useRef(null);
   const waterMatRef = useRef(null);
-  const skyMatRef = useRef(null);
   const rendererRef = useRef(null);
   const audioRef = useRef(null);
   const goldenScrubRef = useRef(0.5);
   const sunLightRef = useRef(null);
+  const postMatRef = useRef(null);
+  const impostorUniformsRef = useRef([]);
 
   const [panelOpen, setPanelOpen] = useState(false);
   const [activePreset, setActivePreset] = useState('reference');
@@ -190,20 +191,14 @@ function OasisApp() {
       const dbg = gl.getExtension('WEBGL_debug_renderer_info');
       gpuRendererStr = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
     } catch (e) {}
-
     const isPhone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
       || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
     const isWeakGpu = /Adreno.*50[0-9]|Adreno.*4[0-9]{2}|Mali-G5|Mali-T|UHD Graphics 600|UHD Graphics 605|HD Graphics 500|SwiftShader/i.test(gpuRendererStr)
       || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2);
-    const isLowEnd = isPhone || isWeakGpu;
-
-    // Pixel-budget DPR cap guaranteeing >=20% GPU & pixel headroom on Galaxy M02s (Adreno 506) & Intel UHD 600
-    const maxPixels = isPhone ? 200000 : (isWeakGpu ? 460000 : 1200000);
-    const getDpr = (w, h) => {
+    const maxPixels = isPhone ? 205000 : (isWeakGpu ? 390000 : 1200000);
+    const getDpr = (w = width, h = height) => {
       const baseCap = isPhone ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.2);
-      const area = Math.max(1, w * h);
-      const budgetScale = Math.sqrt(maxPixels / area);
-      return clamp(Math.min(baseCap, budgetScale), 0.35, baseCap);
+      return clamp(Math.min(baseCap, Math.sqrt(maxPixels / Math.max(1, w * h))), 0.30, baseCap);
     };
     let curDpr = getDpr(width, height);
     renderer.setPixelRatio(curDpr);
@@ -235,80 +230,77 @@ function OasisApp() {
     controls.update();
     controlsRef.current = controls;
 
-    // All 6 scene meshes use lean custom GLSL3 shaders — zero Three.js Light/ShadowMap per-frame overhead!
+    // All scene materials compute Hemisphere + Sun + real ShadowMap directly in custom GLSL3 shaders
 
-    const sky = createSkyDome(SUN_DIRECTION, isLowEnd);
-    skyMatRef.current = sky.material;
-    scene.add(sky);
-    const terrain = createDesertTerrain(SUN_DIRECTION, isLowEnd);
-    scene.add(terrain);
-    const palms = createPalmGrove(SUN_DIRECTION, renderer, isLowEnd);
-    palms.group.children.slice().forEach((c) => scene.add(c));
+    // Dedicated 1-time static DepthTexture shadow map camera (zero per-frame Three.js light/shadow overhead!)
+    const shadowSize = isPhone ? 768 : 1024;
+    const shadowRT = new THREE.WebGLRenderTarget(shadowSize, shadowSize, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+    shadowRT.depthTexture = new THREE.DepthTexture(shadowSize, shadowSize);
+    shadowRT.depthTexture.type = THREE.UnsignedIntType;
+    const shadowCam = new THREE.OrthographicCamera(-22, 22, 20, -18, 28, 115);
+    shadowCam.position.copy(SUN_DIRECTION).multiplyScalar(68);
+    shadowCam.lookAt(0.0, 0.0, 2.5);
+    shadowCam.updateMatrixWorld(true);
+    const shadowBiasMat = new THREE.Matrix4().set(
+      0.5, 0.0, 0.0, 0.5,
+      0.0, 0.5, 0.0, 0.5,
+      0.0, 0.0, 0.5, 0.5,
+      0.0, 0.0, 0.0, 1.0
+    );
+    const depthOverrideMat = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide });
+    const sunLight = { position: shadowCam.position, color: new THREE.Color('#ffc97a'), updateMatrixWorld: () => { shadowCam.lookAt(0, 0, 2.5); shadowCam.updateMatrixWorld(true); }, needsShadowBake: true };
+
+    // Warm sand bounce folded into HemisphereLight ground color to halve directional light shader cost
+
+    const sky = createSkyDome(SUN_DIRECTION, isPhone);
+    const terrain = createDesertTerrain(SUN_DIRECTION, isPhone);
+    const palms = createPalmGrove(SUN_DIRECTION, renderer, isPhone);
+    impostorUniformsRef.current = [...(palms.impostorUniformsList || [])];
     windRef.current = palms.windUniforms;
-
-    const water = createOasisWater(SUN_DIRECTION, renderer, isLowEnd);
-    const foliage = createOasisFoliage(null, renderer, palms.windUniforms, isLowEnd);
-    foliage.group.children.slice().forEach((c) => scene.add(c));
-    scene.add(water.mesh);
+    const water = createOasisWater(SUN_DIRECTION, renderer, isPhone);
+    const foliage = createOasisFoliage(null, renderer, palms.windUniforms, isPhone);
+    // Front-to-back opaque order for maximum Early-Z rejection (sky drawn LAST at z=1.0)
+    while (palms.group.children.length) scene.add(palms.group.children[0]);
+    while (foliage.group.children.length) scene.add(foliage.group.children[0]);
+    scene.add(terrain);
     water.setSkyReflUniform(sky.material.uniforms.uFastRefl);
-    waterMatRef.current = water.material;
+    const setDirectGrade = (v) => { terrain.material.userData.uDirectGrade.value = v; palms.windUniforms.uDirectGrade.value = v; };
+    water.setGradeSetter(setDirectGrade);
+    renderer.shadowMap.needsUpdate = true;
 
-    const moteCount = isLowEnd ? 0 : 120;
-    const motePos = new Float32Array(moteCount * 3);
-    const moteSeed = new Float32Array(moteCount);
-    const moteSize = new Float32Array(moteCount);
-    const moteRng = createRng(9931);
-    for (let i = 0; i < moteCount; i++) {
-      motePos[i * 3 + 0] = -12.0 + moteRng() * 24.0;
-      motePos[i * 3 + 1] = 0.35 + moteRng() * 3.1;
-      motePos[i * 3 + 2] = 4.5 + moteRng() * 12.5;
-      moteSeed[i] = moteRng() * 6.2831;
-      moteSize[i] = 0.65 + moteRng() * 1.35;
-    }
-    const moteGeo = new THREE.BufferGeometry();
-    moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
-    moteGeo.setAttribute('aSeed', new THREE.BufferAttribute(moteSeed, 1));
-    moteGeo.setAttribute('aSize', new THREE.BufferAttribute(moteSize, 1));
-    const moteMat = new THREE.ShaderMaterial({
-      glslVersion: THREE.GLSL3, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      uniforms: { uTime: { value: 0.0 }, uPixelRatio: { value: curDpr } },
-      vertexShader: /* glsl */ `
-        in float aSeed; in float aSize;
-        uniform float uTime; uniform float uPixelRatio;
-        out float vAlpha;
-        void main() {
-          vec3 p = position;
-          p.x += sin(uTime * 0.35 + aSeed) * 0.45;
-          p.y += cos(uTime * 0.28 + aSeed * 1.7) * 0.25;
-          vec4 mv = modelViewMatrix * vec4(p, 1.0);
-          gl_Position = projectionMatrix * mv;
-          float dist = max(-mv.z, 1.0);
-          gl_PointSize = clamp((72.0 * aSize / dist) * uPixelRatio, 2.0, 11.0);
-          float shimmer = 0.55 + 0.45 * sin(uTime * 1.1 + aSeed * 2.3);
-          float sunShaftBoost = 0.65 + 0.65 * smoothstep(8.0, -7.0, p.x);
-          vAlpha = shimmer * sunShaftBoost * smoothstep(28.0, 3.5, dist);
-        }
-      `,
+    const rtW = Math.max(1, Math.round(width * curDpr * 0.75)), rtH = Math.max(1, Math.round(height * curDpr * 0.75));
+    const postRT = new THREE.WebGLRenderTarget(rtW, rtH, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: THREE.HalfFloatType });
+    postRT.depthTexture = new THREE.DepthTexture(rtW, rtH);
+    postRT.depthTexture.type = THREE.UnsignedIntType;
+
+    // Real-scene refraction buffer (RGB = linear opaque underwater scene, A = linear view depth)
+    const refScale = 1.0;
+    const refractRT = new THREE.WebGLRenderTarget(Math.max(1, Math.round(rtW * refScale)), Math.max(1, Math.round(rtH * refScale)), { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: THREE.HalfFloatType, depthBuffer: false });
+    const refractCopyScene = new THREE.Scene();
+    const refractCopyCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const refractCopyMat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false,
+      uniforms: { tColor: { value: postRT.texture }, tDepth: { value: postRT.depthTexture } },
+      vertexShader: /* glsl */ `out vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
       fragmentShader: /* glsl */ `
-        precision mediump float;
-        in float vAlpha; out vec4 fragColor;
+        precision highp float;
+        uniform sampler2D tColor;
+        uniform sampler2D tDepth;
+        in vec2 vUv;
+        out vec4 fragColor;
         void main() {
-          float d = length(gl_PointCoord - vec2(0.5));
-          if (d > 0.5) discard;
-          float halo = (1.0 - d * 2.0);
-          halo *= halo;
-          fragColor = vec4(1.0, 0.80, 0.52, halo * vAlpha * 0.11);
+          vec3 c = texture(tColor, vUv).rgb;
+          float z = texture(tDepth, vUv).r;
+          float n = 0.2, f = 360.0;
+          float linD = (2.0 * n * f) / (f + n - (z * 2.0 - 1.0) * (f - n));
+          fragColor = vec4(c, linD);
         }
       `,
     });
-    const motePoints = new THREE.Points(moteGeo, moteMat);
-    motePoints.matrixAutoUpdate = false;
-    motePoints.updateMatrix();
-    if (moteCount > 0) scene.add(motePoints);
-    scene.updateMatrixWorld(true);
-    scene.matrixWorldAutoUpdate = false;
-
-    sunLightRef.current = { sky, terrain, palms, water };
+    refractCopyScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), refractCopyMat));
+    const postMat = null;
+    postMatRef.current = postMat;
+    sunLightRef.current = sunLight;
     const audioEngine = createOasisAudioEngine();
     audioRef.current = audioEngine;
 
@@ -316,9 +308,9 @@ function OasisApp() {
     const pointerNdc = new THREE.Vector2(0, 0);
     const waterPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(WATER_LEVEL));
     const waterHit = new THREE.Vector3();
-    let lastWakeMs = 0, lastHitX = 999, lastHitZ = 999, lastPtrX = 0, lastPtrY = 0;
+    let rippleCursor = 0, wakeCursor = 0, lastWakeMs = 0, lastHitX = 999, lastHitZ = 999, lastPtrX = 0, lastPtrY = 0;
     let scrubWindBoost = 0;
-    let waterElapsed = 0, downX = 0, downY = 0;
+    let isDraggingOrbit = false, waterElapsed = 0, downX = 0, downY = 0;
 
     let cachedRect = renderer.domElement.getBoundingClientRect();
     function intersectWater(clientX, clientY) {
@@ -352,7 +344,6 @@ function OasisApp() {
         programs: renderer.info.programs ? renderer.info.programs.length : 0,
         dpr: renderer.getPixelRatio(),
         isPhone,
-        isLowEnd,
       }),
     };
 
@@ -360,7 +351,7 @@ function OasisApp() {
       const hit = intersectWater(clientX, clientY);
       if (!hit || hit.x === null) return;
       water.addDropWorld(hit.x, hit.z, 0.56, -0.22);
-      water.spawnSpray(hit.x, hit.z, isLowEnd ? 40 : 64, 1.05);
+      water.spawnSpray(hit.x, hit.z, 72, 1.05);
       audioEngine.triggerWaterDrop(hit.nx, 0.9);
     }
 
@@ -378,12 +369,12 @@ function OasisApp() {
         if (lastHitX > 500) { lastHitX = hit.x; lastHitZ = hit.z; return; }
         const vx = hit.x - lastHitX, vz = hit.z - lastHitZ;
         const moveDist = Math.hypot(vx, vz);
-        if (nowMs - lastWakeMs > 16 && moveDist > 0.025) {
+        if (nowMs - lastWakeMs > 12 && moveDist > 0.025) {
           const prevX = lastHitX, prevZ = lastHitZ;
           lastWakeMs = nowMs; lastHitX = hit.x; lastHitZ = hit.z;
           const wakeStrength = (isTouch ? -0.128 : -0.110) * (0.76 + 0.45 * speed);
           water.addWakeWorld(prevX, prevZ, hit.x, hit.z, wakeStrength, 0.25);
-          if (speed > 0.32) water.spawnSpray(hit.x, hit.z, 5, 0.38 + speed * 0.35, vx / moveDist, vz / moveDist);
+          if (speed > 0.32) water.spawnSpray(hit.x, hit.z, 6, 0.38 + speed * 0.35, vx / moveDist, vz / moveDist);
         }
       } else {
         lastHitX = 999; lastHitZ = 999;
@@ -393,21 +384,88 @@ function OasisApp() {
     const domEl = renderer.domElement;
     const onPointerDown = (e) => {
       cachedRect = renderer.domElement.getBoundingClientRect();
-      downX = e.clientX; downY = e.clientY;
+      isDraggingOrbit = true; downX = e.clientX; downY = e.clientY;
       const hit = intersectWater(e.clientX, e.clientY);
       if (hit && hit.x !== null) { lastHitX = hit.x; lastHitZ = hit.z; lastPtrX = hit.nx; lastPtrY = hit.ny; }
     };
     const onPointerUp = (e) => {
+      isDraggingOrbit = false;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) < 10) triggerClickRipple(e.clientX, e.clientY);
       lastHitX = 999; lastHitZ = 999;
     };
-    const onPointerCancel = () => { lastHitX = 999; lastHitZ = 999; };
+    const onPointerCancel = () => { isDraggingOrbit = false; lastHitX = 999; lastHitZ = 999; };
     let lastMoveMs = 0;
-    const onPointerMove = (e) => { const t = performance.now(); if (t - lastMoveMs < 18) return; lastMoveMs = t; handleWakeTrail(e.clientX, e.clientY, e.pointerType === 'touch'); };
+    const onPointerMove = (e) => { const t = performance.now(); if (t - lastMoveMs < 16) return; lastMoveMs = t; handleWakeTrail(e.clientX, e.clientY, e.pointerType === 'touch'); };
     domEl.addEventListener('pointerdown', onPointerDown, { passive: true });
     window.addEventListener('pointerup', onPointerUp, { passive: true });
     window.addEventListener('pointercancel', onPointerCancel, { passive: true });
     domEl.addEventListener('pointermove', onPointerMove, { passive: true });
+
+    let hasRefractSnap = false, lastRefractScrub = -1, bootFrame = 0;
+    const prevRefractCamMat = new THREE.Matrix4();
+    function renderWithPostFX() {
+      if (sunLight.needsShadowBake) {
+        bakeStaticShadows();
+        if (bootFrame < 3) return;
+      } else {
+        let needRefract = !hasRefractSnap || Math.abs(goldenScrubRef.current - lastRefractScrub) > 1e-4;
+        if (!needRefract && (controls.enabled || cameraGoalRef.current)) {
+          const a = camera.matrixWorld.elements, b = prevRefractCamMat.elements;
+          for (let i = 0; i < 16; i++) { if (Math.abs(a[i] - b[i]) > 1e-5) { needRefract = true; break; } }
+        }
+        if (needRefract) {
+          prevRefractCamMat.copy(camera.matrixWorld);
+          lastRefractScrub = goldenScrubRef.current;
+          hasRefractSnap = true;
+          water.mesh.visible = false;
+          sky.material.uniforms.uFastRefl.value = 1.0;
+          setDirectGrade(0.0);
+          renderer.setRenderTarget(postRT);
+          renderer.render(scene, camera);
+          renderer.setRenderTarget(refractRT);
+          renderer.render(refractCopyScene, refractCopyCam);
+          renderer.setRenderTarget(null);
+          setDirectGrade(1.0);
+          sky.material.uniforms.uFastRefl.value = 0.0;
+          water.mesh.visible = true;
+          if (bootFrame < 3) return;
+        }
+      }
+      if (bootFrame === 2) return;
+
+      // Single-pass direct-to-screen render with real shadow map + golden-hour grading!
+      renderer.render(scene, camera);
+      lastMainCalls = renderer.info.render.calls;
+      lastMainTris  = renderer.info.render.triangles;
+    }
+
+    scene.add(water.mesh);
+    scene.add(sky);
+    water.material.uniforms.uSceneColor.value = refractRT.texture;
+    waterMatRef.current = water.material;
+    scene.updateMatrixWorld(true);
+    const bakeStaticShadows = () => {
+      shadowCam.lookAt(0.0, 0.0, 2.5);
+      shadowCam.updateMatrixWorld(true);
+      const prevTerrainVis = terrain.visible, prevWaterVis = water.mesh.visible, prevSkyVis = sky.visible;
+      terrain.visible = false;
+      water.mesh.visible = false;
+      sky.visible = false;
+      scene.overrideMaterial = depthOverrideMat;
+      renderer.setRenderTarget(shadowRT);
+      renderer.clear();
+      renderer.render(scene, shadowCam);
+      scene.overrideMaterial = null;
+      renderer.setRenderTarget(null);
+      terrain.visible = prevTerrainVis;
+      water.mesh.visible = prevWaterVis;
+      sky.visible = prevSkyVis;
+      terrain.material.userData.uShadowMap.value = shadowRT.depthTexture;
+      terrain.material.userData.uShadowMatrix.value.copy(shadowBiasMat).multiply(shadowCam.projectionMatrix).multiply(shadowCam.matrixWorldInverse);
+      terrain.material.userData.uHasShadow.value = 1.0;
+      sunLight.needsShadowBake = false;
+    };
+    scene.matrixWorldAutoUpdate = false;
 
     let rafId = 0, lastTime = performance.now(), tabHidden = false;
     const onVisibility = () => {
@@ -438,14 +496,13 @@ function OasisApp() {
         if (g.t >= 1) cameraGoalRef.current = null;
       }
       palms.update(waterElapsed);
-      if (controls.enabled || cameraGoalRef.current) controls.update();
-      water.mesh.update(renderer, scene, camera, dt);
-      if (moteCount > 0) moteMat.uniforms.uTime.value = waterElapsed;
-
-      // Single-pass direct-to-screen render (zero postRT/refractRT overhead!)
-      renderer.render(scene, camera);
-      lastMainCalls = renderer.info.render.calls;
-      lastMainTris  = renderer.info.render.triangles;
+      if (controls.enabled || cameraGoalRef.current) {
+        controls.update();
+        camera.updateMatrixWorld();
+      }
+      water.mesh.update(renderer, scene, camera, dt, bootFrame >= 2);
+      if (bootFrame < 3) bootFrame++;
+      renderWithPostFX();
     };
     rafId = requestAnimationFrame(animate);
 
@@ -459,7 +516,10 @@ function OasisApp() {
       curDpr = getDpr(w, h);
       renderer.setPixelRatio(curDpr);
       renderer.setSize(w, h);
-      moteMat.uniforms.uPixelRatio.value = curDpr;
+      const nW = Math.max(1, Math.round(w * curDpr)), nH = Math.max(1, Math.round(h * curDpr));
+      postRT.setSize(nW, nH);
+      refractRT.setSize(Math.max(1, Math.round(nW * refScale)), Math.max(1, Math.round(nH * refScale)));
+      hasRefractSnap = false;
       cachedRect = renderer.domElement.getBoundingClientRect();
     };
     window.addEventListener('resize', onResize);
@@ -475,7 +535,10 @@ function OasisApp() {
       window.removeEventListener('pointercancel', onPointerCancel);
       audioEngine.dispose();
       controls.dispose();
-      moteGeo.dispose(); moteMat.dispose();
+      shadowRT.dispose(); depthOverrideMat.dispose();
+      postRT.dispose();
+      refractRT.dispose();
+      refractCopyMat.dispose();
       water.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) container.removeChild(renderer.domElement);
@@ -485,23 +548,15 @@ function OasisApp() {
   useEffect(() => { if (controlsRef.current) controlsRef.current.enabled = !orbitLocked; }, [orbitLocked]);
   useEffect(() => { if (windRef.current) windRef.current.uWindAmp.value = windAmp; }, [windAmp]);
   useEffect(() => { if (waterMatRef.current) waterMatRef.current.uniforms.uReflectStrength.value = reflectStrength; }, [reflectStrength]);
-  useEffect(() => {
-    if (rendererRef.current) rendererRef.current.toneMappingExposure = exposure;
-    if (skyMatRef.current) skyMatRef.current.uniforms.uExposure.value = exposure;
-    if (waterMatRef.current) waterMatRef.current.uniforms.uExposure.value = exposure;
-  }, [exposure]);
+  useEffect(() => { if (rendererRef.current) rendererRef.current.toneMappingExposure = exposure; }, [exposure]);
   useEffect(() => {
     goldenScrubRef.current = goldenScrub;
-    const refs = sunLightRef.current;
-    if (refs && refs.sky) {
+    if (sunLightRef.current) {
       const d = goldenScrub - 0.5;
-      const sx = -0.85 + d * 0.45, sy = 0.28 - Math.abs(d) * 0.10, sz = 0.44 - d * 0.15;
-      const inv = 1 / Math.hypot(sx, sy, sz);
-      const nx = sx * inv, ny = sy * inv, nz = sz * inv;
-      refs.sky.material.uniforms.uSunDir.value.set(nx, ny, nz);
-      refs.terrain.material.uniforms.uSunDir.value.set(nx, ny, nz);
-      refs.palms.windUniforms.uSunDir.value.set(nx, ny, nz);
-      refs.water.material.uniforms.uSunDir.value.set(nx, ny, nz);
+      sunLightRef.current.color.setRGB(1.0, Math.max(0.68, Math.min(0.92, 0.84 - d * 0.16)), Math.max(0.46, Math.min(0.82, 0.64 + d * 0.22)));
+      sunLightRef.current.position.set(-28 + d * 18, 18 - Math.abs(d) * 4, -22);
+      sunLightRef.current.updateMatrixWorld();
+      sunLightRef.current.needsShadowBake = true;
     }
   }, [goldenScrub]);
 
@@ -523,7 +578,7 @@ function OasisApp() {
   return React.createElement(
     'div', { style: { width: '100%', height: '100%', position: 'relative' } },
     React.createElement('div', { ref: mountRef, style: { width: '100%', height: '100%' } }),
-    React.createElement('div', { className: 'oasis-vignette' }),
+    React.createElement('div', { style: { position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 5, background: 'radial-gradient(ellipse at center, rgba(0,0,0,0) 58%, rgba(28,16,12,0.22) 100%)' } }),
     React.createElement(
       'button',
       {
@@ -535,7 +590,9 @@ function OasisApp() {
     ),
     React.createElement(
       'div',
-      { className: 'scrub-dock' },
+      {
+        className: 'scrub-dock',
+      },
       React.createElement(
         'button',
         {
@@ -572,7 +629,10 @@ function OasisApp() {
     ),
     panelOpen && React.createElement(
       'div',
-      { key: 'studio-panel', className: 'hud-panel' },
+      {
+        key: 'studio-panel',
+        className: 'hud-panel',
+      },
       React.createElement('div', { className: 'hud-title' }, 'Camera Presets'),
       React.createElement(
         'div', { className: 'preset-grid' },

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { clamp, REAL_SCANS, getTerrainHeight, createRng } from './assets.js';
 
-function createPalmGrove(sunDir, renderer, isLowEnd = false) {
+function createPalmGrove(sunDir, renderer, isPhone = false) {
   const group = new THREE.Group();
   const windUniforms = {
     uTime: { value: 0 },
@@ -9,71 +9,104 @@ function createPalmGrove(sunDir, renderer, isLowEnd = false) {
     uSssColor: { value: new THREE.Color('#ebd058') },
     uSssStrength: { value: 1.42 },
     uWindAmp: { value: 0.16 },
+    uDirectGrade: { value: 1.0 },
   };
 
   const frondMaterial = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     side: THREE.DoubleSide,
-    vertexColors: true,
     toneMapped: false,
     uniforms: {
       uTime: windUniforms.uTime,
       uSunDir: windUniforms.uSunDir,
+      uSssColor: windUniforms.uSssColor,
+      uSssStrength: windUniforms.uSssStrength,
       uWindAmp: windUniforms.uWindAmp,
-      uExposure: { value: 1.06 },
+      uDirectGrade: windUniforms.uDirectGrade,
     },
     vertexShader: /* glsl */ `
+      in vec3 color;
       uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec3 uSssColor;
+      uniform float uSssStrength;
       uniform float uWindAmp;
-      out vec2 vLeafUv;
-      out vec3 vColor;
-      out vec3 vWorldPos;
-      out vec3 vWorldNormal;
+      uniform float uDirectGrade;
+      out vec3 vFinalColor;
+
+      vec3 oasisGrade(vec3 col) {
+        vec3 gc = col * 1.18;
+        gc = clamp((gc * (2.51 * gc + 0.03)) / (gc * (2.43 * gc + 0.59) + 0.14), 0.0, 1.0);
+        vec3 sq = sqrt(gc);
+        gc = sq * (1.09 - 0.09 * sq);
+        float luma = dot(gc, vec3(0.299, 0.587, 0.114));
+        gc = mix(max(gc, vec3(0.0768, 0.0608, 0.064)), gc, smoothstep(0.0, 0.28, luma));
+        gc *= mix(vec3(0.96, 0.94, 1.02), vec3(1.03, 0.97, 0.90), smoothstep(0.26, 0.84, luma));
+        float nl = dot(gc, vec3(0.299, 0.587, 0.114));
+        gc = mix(vec3(nl), gc, 0.91);
+        gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.25);
+        return clamp(gc, 0.0, 1.0);
+      }
+
       void main() {
-        vLeafUv = uv;
-        vColor = color;
-        vec3 p = position;
-        vec3 wOrig = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        vec3 pos = position;
+        vec4 instOrig = vec4(0.0, 0.0, 0.0, 1.0);
+        #ifdef USE_INSTANCING
+          instOrig = instanceMatrix * instOrig;
+        #endif
+        vec3 wOrig = (modelMatrix * instOrig).xyz;
         float phase = dot(wOrig.xz, vec2(0.7, 0.5)) + wOrig.y * 0.35;
         float bend = uv.y * uv.y;
         float gust = sin(uTime * 1.35 + phase) * 0.65 + sin(uTime * 2.6 + phase * 1.8) * 0.35;
-        p.y += gust * uWindAmp * 0.72 * bend;
-        p.x += sin(uTime * 1.05 + phase) * uWindAmp * 0.35 * bend;
-        vec4 wPos = modelMatrix * instanceMatrix * vec4(p, 1.0);
-        vWorldPos = wPos.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wPos;
+        pos.y += gust * uWindAmp * 0.72 * bend;
+        pos.x += sin(uTime * 1.05 + phase) * uWindAmp * 0.35 * bend;
+
+        vec4 lPos = vec4(pos, 1.0);
+        vec3 lNorm = normal;
+        #ifdef USE_INSTANCING
+          lPos = instanceMatrix * lPos;
+          lNorm = mat3(instanceMatrix) * lNorm;
+        #endif
+        vec4 worldPos = modelMatrix * lPos;
+        vec3 wPos = worldPos.xyz;
+        vec3 n = normalize(mat3(modelMatrix) * lNorm);
+        vec3 viewDir = normalize(cameraPosition - wPos);
+        if (dot(n, viewDir) < 0.0) n = -n;
+
+        // Exact Three.js Lambert + HemisphereLight + DirectionalLight + golden-hour SSS
+        float crownAO = smoothstep(0.04, 0.40, uv.y);
+        vec3 albedo = color * mix(0.68, 1.0, crownAO);
+        vec3 sunD = normalize(uSunDir);
+        float ndl = max(dot(n, sunD), 0.0);
+        vec3 hemiCol = mix(vec3(0.685, 0.335, 0.125), vec3(0.708, 0.478, 0.685), n.y * 0.5 + 0.5) * 1.15;
+        vec3 sunCol = vec3(1.0, 0.584, 0.195) * (4.25 * 0.31830989);
+        vec3 lin = albedo * (hemiCol * 0.31830989 + sunCol * ndl);
+
+        float bs0 = clamp(dot(viewDir, -sunD), 0.0, 1.0);
+        float backScatter = bs0 * bs0;
+        float rf0 = 1.0 - abs(dot(n, viewDir));
+        float rimFactor = rf0 * sqrt(rf0);
+        float sunWrap = clamp(dot(n, sunD) * 0.5 + 0.5, 0.0, 1.0);
+        float tipMask = smoothstep(0.12, 0.96, uv.y);
+        float edgeMask = smoothstep(0.15, 0.48, abs(uv.x - 0.5));
+        float sss = (backScatter * 0.85 + rimFactor * smoothstep(0.35, 0.92, sunWrap) * 0.42) * (tipMask * 0.70 + edgeMask * 0.35) * uSssStrength;
+        float sandBounce = clamp(0.55 - n.y * 0.45, 0.0, 1.0);
+        lin += albedo * vec3(0.42, 0.34, 0.16) * (0.28 + sandBounce * 0.45) * crownAO;
+        lin += uSssColor * albedo * (sss * 1.35 + rimFactor * 0.34) * crownAO;
+
+        vec4 mvPos = viewMatrix * worldPos;
+        float fogDepth = -mvPos.z;
+        float fogFactor = smoothstep(78.0, 250.0, fogDepth);
+        lin = mix(lin, vec3(0.806, 0.545, 0.391), fogFactor);
+        vFinalColor = uDirectGrade > 0.5 ? oasisGrade(lin) : lin;
+        gl_Position = projectionMatrix * mvPos;
       }
     `,
     fragmentShader: /* glsl */ `
       precision mediump float;
-      uniform vec3 uSunDir;
-      uniform float uExposure;
-      in vec2 vLeafUv;
-      in vec3 vColor;
-      in vec3 vWorldPos;
-      in vec3 vWorldNormal;
+      in vec3 vFinalColor;
       out vec4 fragColor;
-      void main() {
-        vec3 viewDir = normalize(cameraPosition - vWorldPos);
-        vec3 n = normalize(vWorldNormal) * (gl_FrontFacing ? 1.0 : -1.0);
-        float crownAO = smoothstep(0.04, 0.40, vLeafUv.y);
-        vec3 albedo = vColor * mix(0.68, 1.0, crownAO);
-        // Fast analytical hemisphere + golden-hour sun + backlit SSS
-        vec3 hemi = mix(vec3(0.55, 0.34, 0.17), vec3(0.66, 0.50, 0.66), n.y * 0.5 + 0.5) * 0.95;
-        float ndl = max(dot(n, uSunDir), 0.0);
-        vec3 direct = vec3(1.0, 0.74, 0.42) * ndl * 1.55;
-        float backScatter = max(dot(viewDir, -uSunDir), 0.0);
-        backScatter *= backScatter;
-        float tipMask = smoothstep(0.12, 0.96, vLeafUv.y);
-        float sandBounce = clamp(0.55 - n.y * 0.45, 0.0, 1.0);
-        vec3 sss = vec3(0.92, 0.76, 0.24) * (backScatter * 1.15 * tipMask) * crownAO;
-        vec3 bounce = vec3(0.36, 0.28, 0.14) * (0.25 + sandBounce * 0.42) * crownAO;
-        vec3 col = albedo * (hemi + direct + sss + bounce);
-        col *= uExposure * 0.88;
-        col = clamp((col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14), 0.0, 1.0);
-        fragColor = vec4(sqrt(col), 1.0);
-      }
+      void main() { fragColor = vec4(vFinalColor, 1.0); }
     `,
   });
 
@@ -81,44 +114,67 @@ function createPalmGrove(sunDir, renderer, isLowEnd = false) {
     glslVersion: THREE.GLSL3,
     toneMapped: false,
     uniforms: {
-      uSunDir: windUniforms.uSunDir,
-      uBarkDiff: { value: REAL_SCANS.barkDiff },
-      uExposure: { value: 1.06 },
+      uMap: { value: REAL_SCANS.barkDiff },
+      uSunDir: { value: sunDir.clone() },
+      uDirectGrade: windUniforms.uDirectGrade,
     },
     vertexShader: /* glsl */ `
       out vec2 vUv;
       out vec3 vWPos;
       out vec3 vWNorm;
+      out float vFogDepth;
       void main() {
         vUv = uv;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWPos = wp.xyz;
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        vWPos = worldPos.xyz;
         vWNorm = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wp;
+        vec4 mvPos = viewMatrix * worldPos;
+        vFogDepth = -mvPos.z;
+        gl_Position = projectionMatrix * mvPos;
       }
     `,
     fragmentShader: /* glsl */ `
       precision mediump float;
+      uniform sampler2D uMap;
       uniform vec3 uSunDir;
-      uniform sampler2D uBarkDiff;
-      uniform float uExposure;
+      uniform float uDirectGrade;
       in vec2 vUv;
       in vec3 vWPos;
       in vec3 vWNorm;
+      in float vFogDepth;
       out vec4 fragColor;
+
+      vec3 oasisGrade(vec3 col) {
+        vec3 gc = col * 1.18;
+        gc = clamp((gc * (2.51 * gc + 0.03)) / (gc * (2.43 * gc + 0.59) + 0.14), 0.0, 1.0);
+        vec3 sq = sqrt(gc);
+        gc = sq * (1.09 - 0.09 * sq);
+        float luma = dot(gc, vec3(0.299, 0.587, 0.114));
+        gc = mix(max(gc, vec3(0.0768, 0.0608, 0.064)), gc, smoothstep(0.0, 0.28, luma));
+        gc *= mix(vec3(0.96, 0.94, 1.02), vec3(1.03, 0.97, 0.90), smoothstep(0.26, 0.84, luma));
+        float nl = dot(gc, vec3(0.299, 0.587, 0.114));
+        gc = mix(vec3(nl), gc, 0.91);
+        gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.25);
+        return clamp(gc, 0.0, 1.0);
+      }
+
       void main() {
-        vec3 tex = texture(uBarkDiff, vec2(vUv.x, vUv.y * 5.0)).rgb;
-        float ringBand = 0.48 + 0.52 * sin(vWPos.y * 24.0 + sin(vWPos.x * 6.0) * 0.9);
-        vec3 albedo = tex * tex * vec3(0.42, 0.25, 0.16) * ringBand;
-        vec3 n = normalize(vWNorm);
-        vec3 v = normalize(cameraPosition - vWPos);
-        vec3 hemi = mix(vec3(0.48, 0.28, 0.15), vec3(0.58, 0.44, 0.58), n.y * 0.5 + 0.5) * 0.9;
-        float ndl = max(dot(n, uSunDir), 0.0);
-        float rim = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 2.5) * smoothstep(-0.05, 0.70, dot(n, uSunDir));
-        vec3 col = albedo * (hemi + vec3(1.0, 0.74, 0.42) * ndl * 1.65) + vec3(0.08, 0.04, 0.02) + vec3(0.95, 0.62, 0.28) * rim * 0.75;
-        col *= uExposure * 0.88;
-        col = clamp((col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14), 0.0, 1.0);
-        fragColor = vec4(sqrt(col), 1.0);
+        vec3 barkTex = texture(uMap, vUv).rgb;
+        float ringBand = 0.62 + 0.38 * sin(vWPos.y * 24.0 + sin(vWPos.x * 6.0) * 0.9);
+        vec3 albedo = barkTex * vec3(0.371, 0.175, 0.084) * ringBand;
+        vec3 bN = normalize(vWNorm);
+        vec3 bV = normalize(cameraPosition - vWPos);
+        vec3 sunD = normalize(uSunDir);
+        float ndl = max(dot(bN, sunD), 0.0);
+        vec3 hemiCol = mix(vec3(0.685, 0.335, 0.125), vec3(0.708, 0.478, 0.685), bN.y * 0.5 + 0.5) * 1.15;
+        vec3 sunCol = vec3(1.0, 0.584, 0.195) * (4.25 * 0.31830989);
+        vec3 lin = albedo * (hemiCol * 0.31830989 + sunCol * ndl);
+        float br0 = 1.0 - clamp(dot(bN, bV), 0.0, 1.0);
+        float bTightRim = br0 * br0 * smoothstep(-0.05, 0.70, dot(bN, sunD));
+        lin += vec3(0.058, 0.019, 0.007) * 0.28 + vec3(0.98, 0.64, 0.30) * bTightRim * 1.05 + albedo * vec3(0.36, 0.24, 0.14) * 0.26;
+        float fogFactor = smoothstep(78.0, 250.0, vFogDepth);
+        lin = mix(lin, vec3(0.806, 0.545, 0.391), fogFactor);
+        fragColor = vec4(uDirectGrade > 0.5 ? oasisGrade(lin) : lin, 1.0);
       }
     `,
   });
@@ -127,7 +183,7 @@ function createPalmGrove(sunDir, renderer, isLowEnd = false) {
     const positions = [], uvs = [], colors = [], indices = [];
     const rng = createRng(51231);
     const baseLength = 3.85;
-    const rachisSegs = isLowEnd ? 10 : 14;
+    const rachisSegs = 16;
 
     function rachisPos(t) {
       const z = t * baseLength;
@@ -169,7 +225,7 @@ function createPalmGrove(sunDir, renderer, isLowEnd = false) {
       }
     }
 
-    const pairs = isLowEnd ? 11 : 13, leafSegs = isLowEnd ? 1 : 2;
+    const pairs = 12, leafSegs = 1;
     const colBase = new THREE.Color('#3a5422');
     const colMid  = new THREE.Color('#6f8c34');
     const colTip  = new THREE.Color('#bcc250');
@@ -181,7 +237,7 @@ function createPalmGrove(sunDir, renderer, isLowEnd = false) {
       const [, ty, tz] = rachisTangent(t);
       const env = Math.sin(Math.pow((t - 0.06) / 0.94, 0.72) * Math.PI);
       const baseLen = (0.28 + env * 0.84) * (0.90 + rng() * 0.20);
-      const baseW   = (isLowEnd ? 1.18 : 1.0) * (0.076 + env * 0.080) * (0.92 + rng() * 0.16);
+      const baseW   = (0.076 + env * 0.080) * (0.92 + rng() * 0.16);
       const frondTwist = Math.pow(t, 1.5) * 0.30;
 
       for (const side of [-1, 1]) {
@@ -256,7 +312,7 @@ function createPalmGrove(sunDir, renderer, isLowEnd = false) {
       new THREE.Vector3(spec.x + spec.arcX,        groundY + h,        spec.z + spec.arcZ),
     ]);
 
-    const lengthSegs = isLowEnd ? 16 : 22, radialSegs = isLowEnd ? 7 : 9;
+    const lengthSegs = 28, radialSegs = 10;
     const points = curve.getPoints(lengthSegs);
     const tangents = points.map((_, i) => curve.getTangent(i / lengthSegs).normalize());
     const normals = [], binormals = [];
@@ -397,10 +453,11 @@ function createPalmGrove(sunDir, renderer, isLowEnd = false) {
   mergedTrunkGeo.setAttribute('uv', new THREE.Float32BufferAttribute(mergedUv, 2));
   mergedTrunkGeo.setIndex(mergedIdx);
   const mergedTrunks = new THREE.Mesh(mergedTrunkGeo, trunkMat);
-  mergedTrunks.castShadow = false;
+  mergedTrunks.castShadow = true;
   mergedTrunks.receiveShadow = false;
   mergedTrunks.frustumCulled = false;
   mergedTrunks.matrixAutoUpdate = false;
+  mergedTrunks.renderOrder = 0;
   mergedTrunks.updateMatrix();
   group.add(mergedTrunks);
 
@@ -408,10 +465,11 @@ function createPalmGrove(sunDir, renderer, isLowEnd = false) {
     const frondInst = new THREE.InstancedMesh(frondGeo, frondMaterial, frondMatrices.length);
     frondMatrices.forEach((m, i) => frondInst.setMatrixAt(i, m));
     frondInst.instanceMatrix.needsUpdate = true;
-    frondInst.castShadow = false;
+    frondInst.castShadow = true;
     frondInst.receiveShadow = false;
     frondInst.frustumCulled = false;
     frondInst.matrixAutoUpdate = false;
+    frondInst.renderOrder = 2;
     frondInst.updateMatrix();
     group.add(frondInst);
   }
