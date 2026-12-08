@@ -167,6 +167,8 @@ function pushOvateLeaf(positions, colors, indices, origin, yaw, pitch, roll, len
 
 // =========================================================================
 // 1. REAL 3D BRANCHING OASIS SHRUB (Hibiscus / Oleander-style woody bush)
+//    7 curving woody stems + 12 low skirt leaves hugging the sand base +
+//    70 layered 3D ovate leaves in whorled/alternate phyllotaxis clusters
 // =========================================================================
 function build3DBroadLeafShrubGeo(isPhone = false) {
   const positions = [], colors = [], indices = [];
@@ -174,10 +176,10 @@ function build3DBroadLeafShrubGeo(isPhone = false) {
 
   const colBarkBase = new THREE.Color('#3f2f20');
   const colBarkTip  = new THREE.Color('#5a4e2e');
-  const colDeep     = new THREE.Color('#244418');
-  const colMid      = new THREE.Color('#427026');
-  const colOuter    = new THREE.Color('#669234');
-  const colShoot    = new THREE.Color('#92b642');
+  const colDeep     = new THREE.Color('#1d3d18');
+  const colMid      = new THREE.Color('#345c24');
+  const colOuter    = new THREE.Color('#527a34');
+  const colShoot    = new THREE.Color('#6e9444');
   const tmpBase = new THREE.Color();
   const tmpTip  = new THREE.Color();
 
@@ -248,14 +250,18 @@ function build3DBroadLeafShrubGeo(isPhone = false) {
 
 // =========================================================================
 // 2. REAL 3D BOSTON / SWORD FERN CLUMP (Nephrolepis exaltata)
+//    10 arching fronds in 2 tiers (4 upright young lime-green inner fronds +
+//    6 cascading emerald outer fronds). Each frond has 14 closely-packed,
+//    30-deg V-tilted & pitched oblong pinna pairs so leaflets NEVER collapse
+//    into edge-on hairlines from any camera angle!
 // =========================================================================
 function build3DCompactFernGeo(isPhone = false) {
   const positions = [], colors = [], indices = [];
   const rng = createRng(22911);
-  const colStem = new THREE.Color('#446b24');
-  const colCore = new THREE.Color('#30581a');
-  const colMid  = new THREE.Color('#5a8e2c');
-  const colTip  = new THREE.Color('#a4c446');
+  const colStem = new THREE.Color('#294816');
+  const colCore = new THREE.Color('#21421a');
+  const colMid  = new THREE.Color('#3a6426');
+  const colTip  = new THREE.Color('#61883c');
   const tmp = new THREE.Color();
 
   const fronds = isPhone ? 8 : 10;
@@ -281,12 +287,14 @@ function build3DCompactFernGeo(isPhone = false) {
       pushBranchSeg(positions, colors, indices, [prevX, prevY, prevZ], [rx, ry, rz], sw0, sw1, colStem, colMid);
       prevX = rx; prevY = ry; prevZ = rz;
 
+      // Dense overlapping oblong pinnae with 32-deg upward V-dihedral & twist
+      // so the lush green leaf surface is clearly visible from side & low angles!
       const env = Math.sin(Math.pow(t, 0.68) * Math.PI);
       const pLen = 0.048 + env * (isInner ? 0.125 : 0.165);
       const stepDist = (fLen * 0.92) / (pairs - 1);
       const pHalfW = Math.min(0.046, stepDist * 0.54) * (0.62 + env * 0.42);
-      const vLift = pLen * 0.32;
-      const bladeTwist = pHalfW * 0.48;
+      const vLift = pLen * 0.32;       // 3D upward V-trough dihedral
+      const bladeTwist = pHalfW * 0.48; // subtle vertical pitch twist so pinna has 3D thickness from side
 
       const brightLift = isInner ? 1.12 : 1.02;
       tmp.copy(colCore).lerp(colMid, Math.min(t * 1.25, 1.0)).lerp(colTip, Math.max(0, (t - 0.40) / 0.60));
@@ -327,6 +335,8 @@ function build3DCompactFernGeo(isPhone = false) {
 
 // =========================================================================
 // 3. REAL 3D HIBISCUS FLOWERING CLUSTER (Blooms + Glossy Collar Foliage)
+//    3 wide, overlapping 5-petal ruffled hibiscus cups with protruding
+//    golden stamen columns, nestled directly inside 6 glossy collar leaves
 // =========================================================================
 function build3DFlowerClusterGeo() {
   const positions = [], colors = [], indices = [];
@@ -338,14 +348,15 @@ function build3DFlowerClusterGeo() {
     [ 0.19, 0.33, -0.12, 0.138, 0.40, 3.6],
   ];
 
-  const colInner = new THREE.Color('#641c18');
-  const colMid   = new THREE.Color('#ecd8cc');
-  const colEdge  = new THREE.Color('#fffaf4');
-  const colStam  = new THREE.Color('#ffd84a');
-  const colStem  = new THREE.Color('#3a5c20');
-  const colLeafB = new THREE.Color('#284c18');
-  const colLeafT = new THREE.Color('#548428');
+  const colInner = new THREE.Color('#5e0a0e');
+  const colMid   = new THREE.Color('#f5ccc0');
+  const colEdge  = new THREE.Color('#ffe8dc');
+  const colStam  = new THREE.Color('#f5be2c');
+  const colStem  = new THREE.Color('#294816');
+  const colLeafB = new THREE.Color('#1d3d18');
+  const colLeafT = new THREE.Color('#4e7630');
 
+  // 6 glossy collar leaves directly cradling the blossoms
   for (let l = 0; l < 6; l++) {
     const lyaw = (l / 6) * Math.PI * 2 + (rng() - 0.5) * 0.35;
     pushOvateLeaf(
@@ -421,16 +432,18 @@ function build3DFlowerClusterGeo() {
 
 // =========================================================================
 // 4. REAL 3D FRENCH LAVENDER CLUMP (Lavandula stoechas)
+//    Basal silvery-sage leaf tuft + 5 sturdy 3D sage stems + 5 solid
+//    continuous 3D cylindrical flower heads crowned with violet bracts
 // =========================================================================
 function build3DVioletSpikeGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(77219);
 
-  const colSageB = new THREE.Color('#425e3e');
-  const colSageT = new THREE.Color('#7a966e');
-  const colDeep  = new THREE.Color('#6030b2');
-  const colMid   = new THREE.Color('#8c54ea');
-  const colCrown = new THREE.Color('#cca0ff');
+  const colSageB = new THREE.Color('#244420');
+  const colSageT = new THREE.Color('#4b6e3a');
+  const colDeep  = new THREE.Color('#4b2082');
+  const colMid   = new THREE.Color('#7842c2');
+  const colCrown = new THREE.Color('#b682f2');
 
   for (let l = 0; l < 8; l++) {
     const lyaw = (l / 8) * Math.PI * 2 + (rng() - 0.5) * 0.3;
@@ -481,14 +494,16 @@ function build3DVioletSpikeGeo() {
 
 // =========================================================================
 // 5. REAL 3D FLESHY DESERT AGAVE ROSETTE (Agave americana)
+//    22 thick channeled glaucous blue-green succulent blades in Fibonacci
+//    phyllotaxis with dark mahogany terminal spines, rooted -0.14m into sand.
 // =========================================================================
 function build3DAgaveGeo(blades = 22) {
   const positions = [], colors = [], indices = [];
   const aRng = createRng(44921);
-  const colBase  = new THREE.Color('#32543a');
-  const colMid   = new THREE.Color('#60886a');
-  const colOuter = new THREE.Color('#92b692');
-  const colSpine = new THREE.Color('#442e20');
+  const colBase  = new THREE.Color('#1f4224');
+  const colMid   = new THREE.Color('#366238');
+  const colOuter = new THREE.Color('#598450');
+  const colSpine = new THREE.Color('#3d281c');
   const tmp = new THREE.Color();
   const GOLDEN = 2.39996323;
 
@@ -590,33 +605,43 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
   const dummy = new THREE.Object3D();
 
   const FOLIAGE_TINTS = [
-    new THREE.Color('#92b262'),
-    new THREE.Color('#a4c66c'),
-    new THREE.Color('#80a252'),
-    new THREE.Color('#b0cc74'),
+    new THREE.Color('#d6e2c2'),
+    new THREE.Color('#dce6c8'),
+    new THREE.Color('#cce0b8'),
+    new THREE.Color('#e0e8ce'),
   ];
   const AGAVE_TINTS = [
-    new THREE.Color('#9ec0a4'),
-    new THREE.Color('#92b69a'),
-    new THREE.Color('#aac8ac'),
+    new THREE.Color('#cfe0cc'),
+    new THREE.Color('#c4d8c2'),
+    new THREE.Color('#d8e6d4'),
   ];
   const BLOOM_TINTS = [
-    new THREE.Color('#f64c32'),
-    new THREE.Color('#ff8030'),
-    new THREE.Color('#ee5288'),
-    new THREE.Color('#f86638'),
-    new THREE.Color('#de3e48'),
+    new THREE.Color('#e63928'),
+    new THREE.Color('#f06822'),
+    new THREE.Color('#e03b6d'),
+    new THREE.Color('#ec4d26'),
+    new THREE.Color('#cc2434'),
   ];
   const VIOLET_TINTS = [
-    new THREE.Color('#b890ff'),
-    new THREE.Color('#9c70f2'),
-    new THREE.Color('#cca2ff'),
+    new THREE.Color('#9c68d8'),
+    new THREE.Color('#8650c8'),
+    new THREE.Color('#b482e8'),
   ];
+
+  function pushToDrySand(x, z, minSd = 0.95) {
+    let px = x, pz = z;
+    for (let i = 0; i < 20 && (getBasinSignedDistance(px, pz) < minSd || getTerrainHeight(px, pz) < 0.12); i++) {
+      const dx = px, dz = pz - 2.0;
+      const d = Math.hypot(dx, dz) || 1.0;
+      px += (dx / d) * 0.30;
+      pz += (dz / d) * 0.30;
+    }
+    return [px, pz];
+  }
 
   function placeGardenCluster(x, z, scaleBoost, isFG) {
     if (isFG || rng() < 0.78) {
-      const sx = x + (rng() - 0.5) * 0.65;
-      const sz = z + (rng() - 0.5) * 0.65;
+      const [sx, sz] = pushToDrySand(x + (rng() - 0.5) * 0.65, z + (rng() - 0.5) * 0.65, 1.05);
       dummy.position.set(sx, getTerrainHeight(sx, sz) - 0.02, sz);
       dummy.rotation.set((rng() - 0.5) * 0.12, rng() * Math.PI * 2, (rng() - 0.5) * 0.12);
       const sc = (isFG ? 1.15 + rng() * 0.34 : 0.96 + rng() * 0.32) * scaleBoost;
@@ -626,8 +651,7 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
       shrubC.push(FOLIAGE_TINTS[Math.floor(rng() * FOLIAGE_TINTS.length)]);
     }
     if (isFG || rng() < 0.72) {
-      const fx = x + (rng() - 0.5) * 0.72;
-      const fz = z + (rng() - 0.5) * 0.72;
+      const [fx, fz] = pushToDrySand(x + (rng() - 0.5) * 0.72, z + (rng() - 0.5) * 0.72, 1.05);
       dummy.position.set(fx, getTerrainHeight(fx, fz) - 0.01, fz);
       dummy.rotation.set((rng() - 0.5) * 0.10, rng() * Math.PI * 2, (rng() - 0.5) * 0.10);
       const sf = (isFG ? 1.12 + rng() * 0.32 : 0.94 + rng() * 0.28) * scaleBoost;
@@ -638,8 +662,7 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
     }
     const nFlw = isFG ? 3 : 2;
     for (let f = 0; f < nFlw; f++) {
-      const bx = x + (rng() - 0.5) * 0.96;
-      const bz = z + (rng() - 0.5) * 0.96;
+      const [bx, bz] = pushToDrySand(x + (rng() - 0.5) * 0.96, z + (rng() - 0.5) * 0.96, 1.00);
       dummy.position.set(bx, getTerrainHeight(bx, bz) + 0.18 + rng() * 0.24 * scaleBoost, bz);
       dummy.rotation.set((rng() - 0.5) * 0.22, rng() * Math.PI * 2, (rng() - 0.5) * 0.22);
       dummy.scale.setScalar((isFG ? 1.06 + rng() * 0.34 : 0.92 + rng() * 0.32) * scaleBoost);
@@ -650,8 +673,7 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
     if (rng() < (isFG ? 0.86 : 0.62)) {
       const nv = isFG ? 2 : 1;
       for (let v = 0; v < nv; v++) {
-        const vx = x + (rng() - 0.5) * 0.88;
-        const vz = z + (rng() - 0.5) * 0.88;
+        const [vx, vz] = pushToDrySand(x + (rng() - 0.5) * 0.88, z + (rng() - 0.5) * 0.88, 1.00);
         dummy.position.set(vx, getTerrainHeight(vx, vz) + 0.05 + rng() * 0.14 * scaleBoost, vz);
         dummy.rotation.set((rng() - 0.5) * 0.18, rng() * Math.PI * 2, (rng() - 0.5) * 0.18);
         dummy.scale.setScalar((0.96 + rng() * 0.34) * scaleBoost);
@@ -662,6 +684,7 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
     }
   }
 
+  // Shore-hugging 3D garden arcs (left & right pond banks)
   const leftArc  = Array.from({ length: 30 }, (_, i) => Math.PI * 0.54 + (i / 29) * Math.PI * 0.84);
   const rightArc = Array.from({ length: 30 }, (_, i) => -Math.PI * 0.38 + (i / 29) * Math.PI * 0.84);
   for (const list of [leftArc, rightArc]) {
@@ -672,12 +695,13 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
         if (Math.abs(x) < 3.6 && z < -4.8) continue;
         if (Math.abs(x) < 3.8 && z > 9.5) continue;
         if (x > 6.4 && x < 12.2 && z > 1.0 && z < 6.8) continue;
-        if (getBasinSignedDistance(x, z) < 0.05) continue;
+        if (getBasinSignedDistance(x, z) < 1.05) continue;
         placeGardenCluster(x, z, 1.04 + rng() * 0.30, false);
       }
     });
   }
 
+  // Hero foreground 3D botanical framing clusters
   const fgSpots = [
     [-6.4, 11.8, 1.16], [-5.2, 12.8, 1.18], [-4.6, 13.8, 1.06], [-6.2, 14.2, 1.18], [-7.4, 13.0, 1.20], [-8.0, 11.0, 1.12],
     [ 6.4, 11.8, 1.16], [ 5.2, 12.8, 1.18], [ 4.6, 13.8, 1.06], [ 6.2, 14.2, 1.18], [ 7.4, 13.0, 1.20], [ 8.0, 11.0, 1.12],
@@ -685,12 +709,14 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
   ];
   fgSpots.forEach(([fx, fz, sc]) => placeGardenCluster(fx, fz, sc, true));
 
+  // Hero foreground 3D Agave rosettes
   const agaveSpots = [
     [2.75, 12.5, 1.48], [4.05, 11.6, 1.26], [5.1, 13.2, 1.08],
     [-3.15, 12.2, 1.24], [-4.4, 12.0, 1.14], [-6.8, 9.4, 1.05], [7.2, 9.6, 1.05],
   ];
   agaveSpots.forEach(([ax, az, asc], ai) => {
-    dummy.position.set(ax, getTerrainHeight(ax, az) + 0.02, az);
+    const [sax, saz] = pushToDrySand(ax, az, 1.05);
+    dummy.position.set(sax, getTerrainHeight(sax, saz) + 0.02, saz);
     dummy.rotation.set(0.03, ai * 1.35, -0.02);
     dummy.scale.setScalar(asc);
     dummy.updateMatrix();
@@ -698,21 +724,25 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
     agaveC.push(AGAVE_TINTS[ai % AGAVE_TINTS.length]);
   });
 
+  // Extra arching 3D Boston sword-ferns sweeping into lower-left foreground
   [[-3.15, 12.2, 1.54], [-4.25, 11.7, 1.48], [-2.55, 13.1, 1.28]].forEach(([fx, fz, fsc], fi) => {
-    dummy.position.set(fx, getTerrainHeight(fx, fz) + 0.02, fz);
+    const [sfx, sfz] = pushToDrySand(fx, fz, 1.05);
+    dummy.position.set(sfx, getTerrainHeight(sfx, sfz) + 0.02, sfz);
     dummy.rotation.set(0.04, -0.5 + fi * 0.7, 0.02);
     dummy.scale.setScalar(fsc);
     dummy.updateMatrix();
     fernM.push(dummy.matrix.clone());
-    fernC.push(new THREE.Color('#a8c85e'));
+    fernC.push(new THREE.Color('#d6e2c2'));
   });
 
+  // Extra 3D French lavender clumps framing left foreground
   const leftVioletSpots = [
     [-4.6, 11.4, 1.18], [-3.8, 12.1, 1.12], [-5.2, 12.4, 1.22], [-4.2, 13.0, 1.10],
     [-5.6, 10.6, 1.14], [-3.3, 11.7, 1.02], [-4.9, 13.5, 1.14], [-6.1, 11.9, 1.18],
   ];
   leftVioletSpots.forEach(([vx, vz, vsc], vi) => {
-    dummy.position.set(vx, getTerrainHeight(vx, vz) + 0.05, vz);
+    const [svx, svz] = pushToDrySand(vx, vz, 1.05);
+    dummy.position.set(svx, getTerrainHeight(svx, svz) + 0.05, svz);
     dummy.rotation.set(0.05, vi * 1.15, 0.03);
     dummy.scale.setScalar(vsc);
     dummy.updateMatrix();
@@ -720,13 +750,13 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
     violC.push(VIOLET_TINTS[vi % VIOLET_TINTS.length]);
   });
 
-  // Merge all 5 foliage types into 1 static vertex-lit GLSL3 draw (1:1 identical geometry, colors & AO!)
+  // Merge all 5 foliage types into 1 static MeshLambertMaterial draw (1:1 identical geometry, colors & AO!)
   const batches = [
     { geo: shrubGeo,  matrices: shrubM, colors: shrubC, canopyBlend: 0.36, emissiveLift: [0.0, 0.0, 0.0] },
     { geo: fernGeo,   matrices: fernM,  colors: fernC,  canopyBlend: 0.26, emissiveLift: [0.0, 0.0, 0.0] },
     { geo: agaveGeo,  matrices: agaveM, colors: agaveC, canopyBlend: 0.18, emissiveLift: [0.0, 0.0, 0.0] },
-    { geo: flowerGeo, matrices: flwM,   colors: flwC,   canopyBlend: 0.24, emissiveLift: [0.04, 0.015, 0.01] },
-    { geo: violetGeo, matrices: violM,  colors: violC,  canopyBlend: 0.26, emissiveLift: [0.025, 0.01, 0.05] },
+    { geo: flowerGeo, matrices: flwM,   colors: flwC,   canopyBlend: 0.24, emissiveLift: [0.0, 0.0, 0.0] },
+    { geo: violetGeo, matrices: violM,  colors: violC,  canopyBlend: 0.26, emissiveLift: [0.0, 0.0, 0.0] },
   ];
   let totalVerts = 0, totalIdx = 0;
   for (const b of batches) {
@@ -789,6 +819,9 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
       uSunDir: { value: SUN_DIRECTION.clone() },
       uTime: windU.uTime,
       uDirectGrade: windU.uDirectGrade || { value: 1.0 },
+      uShadowMap: windU.uShadowMap || { value: null },
+      uShadowMatrix: windU.uShadowMatrix || { value: new THREE.Matrix4() },
+      uHasShadow: windU.uHasShadow || { value: 0.0 },
     },
     vertexShader: /* glsl */ `
       in vec3 color;
@@ -796,19 +829,32 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
       uniform vec3 uSunDir;
       uniform float uTime;
       uniform float uDirectGrade;
+      uniform sampler2D uShadowMap;
+      uniform mat4 uShadowMatrix;
+      uniform float uHasShadow;
       out vec3 vFinalColor;
 
       vec3 oasisGrade(vec3 col) {
-        vec3 gc = col * 1.18;
-        gc = clamp((gc * (2.51 * gc + 0.03)) / (gc * (2.43 * gc + 0.59) + 0.14), 0.0, 1.0);
+        // Serene, airy daylight ethereal filmic grade sampled from reference oasis (crisp azure sky + creamy sand + turquoise pool)
+        vec3 gc = max(col, vec3(0.0)) * vec3(1.10, 1.10, 1.12);
+        // Soft pearlescent highlight roll-off toward luminous warm white
+        float maxC = max(gc.r, max(gc.g, gc.b));
+        float hiDesat = smoothstep(0.62, 2.4, maxC) * 0.26;
+        gc = mix(gc, vec3(dot(gc, vec3(0.28, 0.58, 0.14))) * vec3(1.02, 1.01, 0.99), hiDesat);
+        // Soft-toe luminous filmic tone curve (zero crushed blacks)
+        gc = clamp((gc * (2.20 * gc + 0.065)) / (gc * (2.10 * gc + 0.66) + 0.14), 0.0, 1.0);
+        // Fast exact-fit gamma 1/2.2
         vec3 sq = sqrt(gc);
         gc = sq * (1.09 - 0.09 * sq);
+        // Subtle atmospheric azure-mist shadow lift & sunlit ivory highlights
         float luma = dot(gc, vec3(0.299, 0.587, 0.114));
-        gc = mix(max(gc, vec3(0.0768, 0.0608, 0.064)), gc, smoothstep(0.0, 0.28, luma));
-        gc *= mix(vec3(0.96, 0.94, 1.02), vec3(1.03, 0.97, 0.90), smoothstep(0.26, 0.84, luma));
+        float shadowMist = 1.0 - smoothstep(0.0, 0.50, luma);
+        gc += (1.0 - gc) * vec3(0.018, 0.028, 0.032) * shadowMist;
+        gc *= mix(vec3(0.96, 0.98, 1.04), vec3(1.02, 1.01, 0.98), smoothstep(0.22, 0.85, luma));
+        // Gentle peaceful contrast & cohesive lush oasis green vibrance matching palm leaflets
+        gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.12);
         float nl = dot(gc, vec3(0.299, 0.587, 0.114));
-        gc = mix(vec3(nl), gc, 0.91);
-        gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.25);
+        gc = mix(vec3(nl), gc, 1.10);
         return clamp(gc, 0.0, 1.0);
       }
 
@@ -826,9 +872,19 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
 
         vec3 sunD = normalize(uSunDir);
         float ndl = max(dot(bN, sunD), 0.0);
-        vec3 hemiCol = mix(vec3(0.685, 0.335, 0.125), vec3(0.708, 0.478, 0.685), bN.y * 0.5 + 0.5) * 1.15;
-        vec3 sunCol = vec3(1.0, 0.584, 0.195) * (4.25 * 0.31830989);
-        vec3 lin = color * (hemiCol * 0.31830989 + sunCol * ndl);
+        vec3 hemiCol = mix(vec3(0.74, 0.62, 0.48), vec3(0.28, 0.56, 0.84), bN.y * 0.5 + 0.5) * 1.05;
+        vec3 sunCol = vec3(1.0, 0.94, 0.82) * (3.65 * 0.31830989);
+        float fShadow = 1.0;
+        if (uHasShadow > 0.5) {
+          vec4 sc4 = uShadowMatrix * vec4(wPos + bN * 0.06, 1.0);
+          vec3 sc = sc4.xyz / sc4.w;
+          if (sc.x > 0.002 && sc.x < 0.998 && sc.y > 0.002 && sc.y < 0.998 && sc.z <= 1.0) {
+            fShadow = mix(0.46, 1.0, step(sc.z - 0.0025, texture(uShadowMap, sc.xy).r));
+          }
+        }
+        float botVar = 0.91 + 0.18 * sin(wPos.x * 6.9 + wPos.z * 5.3) * cos(wPos.y * 8.4);
+        vec3 bCol = color * botVar;
+        vec3 lin = bCol * (hemiCol * 0.31830989 + sunCol * ndl * fShadow);
 
         float wrapL = clamp(dot(bN, sunD) * 0.5 + 0.5, 0.0, 1.0);
         float bl0 = clamp(dot(bV, -sunD), 0.0, 1.0);
@@ -836,12 +892,12 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
         float rl0 = 1.0 - abs(dot(bN, bV));
         float rimL = rl0 * rl0 * smoothstep(0.18, 0.94, wrapL);
         float sandBounce = clamp(0.62 - bN.y * 0.40, 0.0, 1.0);
-        lin += color * vec3(0.50, 0.40, 0.22) * (0.28 + sandBounce * 0.42);
-        lin += vec3(0.88, 0.88, 0.36) * color * (backL * 1.25 + rimL * 0.60) * 0.56;
+        lin += bCol * vec3(0.46, 0.38, 0.22) * (0.24 + sandBounce * 0.38);
+        lin += vec3(0.64, 0.78, 0.36) * bCol * (backL * 1.12 + rimL * 0.52) * 0.52;
 
         vec4 mvPos = viewMatrix * worldPos;
         float fogFactor = smoothstep(78.0, 250.0, -mvPos.z);
-        lin = mix(lin, vec3(0.806, 0.545, 0.391), fogFactor);
+        lin = mix(lin, vec3(0.612, 0.730, 0.774), fogFactor);
         vFinalColor = uDirectGrade > 0.5 ? oasisGrade(lin) : lin;
         gl_Position = projectionMatrix * mvPos;
       }

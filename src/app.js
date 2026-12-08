@@ -195,7 +195,7 @@ function OasisApp() {
       || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
     const isWeakGpu = /Adreno.*50[0-9]|Adreno.*4[0-9]{2}|Mali-G5|Mali-T|UHD Graphics 600|UHD Graphics 605|HD Graphics 500|SwiftShader/i.test(gpuRendererStr)
       || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2);
-    const maxPixels = isPhone ? 205000 : (isWeakGpu ? 390000 : 1200000);
+    const maxPixels = isPhone ? 178000 : (isWeakGpu ? 390000 : 1200000);
     const getDpr = (w = width, h = height) => {
       const baseCap = isPhone ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.2);
       return clamp(Math.min(baseCap, Math.sqrt(maxPixels / Math.max(1, w * h))), 0.30, baseCap);
@@ -212,7 +212,7 @@ function OasisApp() {
     rendererRef.current = renderer;
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.Fog('#e8c3a8', 78, 250);
+    scene.fog = new THREE.Fog('#ccdde3', 78, 250);
 
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.2, 360);
     camera.position.set(0, 3.85, 18.6);
@@ -463,6 +463,9 @@ function OasisApp() {
       terrain.material.userData.uShadowMap.value = shadowRT.depthTexture;
       terrain.material.userData.uShadowMatrix.value.copy(shadowBiasMat).multiply(shadowCam.projectionMatrix).multiply(shadowCam.matrixWorldInverse);
       terrain.material.userData.uHasShadow.value = 1.0;
+      palms.windUniforms.uShadowMap.value = shadowRT.depthTexture;
+      palms.windUniforms.uShadowMatrix.value.copy(terrain.material.userData.uShadowMatrix.value);
+      palms.windUniforms.uHasShadow.value = 1.0;
       sunLight.needsShadowBake = false;
     };
     scene.matrixWorldAutoUpdate = false;
@@ -502,7 +505,7 @@ function OasisApp() {
       }
       water.mesh.update(renderer, scene, camera, dt, bootFrame >= 2);
       if (bootFrame < 3) bootFrame++;
-      renderWithPostFX();
+            renderWithPostFX();
     };
     rafId = requestAnimationFrame(animate);
 
@@ -545,6 +548,8 @@ function OasisApp() {
     };
   }, []);
 
+
+
   useEffect(() => { if (controlsRef.current) controlsRef.current.enabled = !orbitLocked; }, [orbitLocked]);
   useEffect(() => { if (windRef.current) windRef.current.uWindAmp.value = windAmp; }, [windAmp]);
   useEffect(() => { if (waterMatRef.current) waterMatRef.current.uniforms.uReflectStrength.value = reflectStrength; }, [reflectStrength]);
@@ -578,11 +583,12 @@ function OasisApp() {
   return React.createElement(
     'div', { style: { width: '100%', height: '100%', position: 'relative' } },
     React.createElement('div', { ref: mountRef, style: { width: '100%', height: '100%' } }),
-    React.createElement('div', { style: { position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 5, background: 'radial-gradient(ellipse at center, rgba(0,0,0,0) 58%, rgba(28,16,12,0.22) 100%)' } }),
+    React.createElement('div', { style: { position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 5, background: 'radial-gradient(ellipse at 72% 18%, rgba(255,254,248,0.09) 0%, rgba(255,255,255,0.0) 52%, rgba(28,58,86,0.08) 100%)' } }),
     React.createElement(
       'button',
       {
         className: 'hud-pill', type: 'button',
+        
         onClick: () => setPanelOpen((v) => !v),
       },
       React.createElement('span', { style: { width: 7, height: 7, borderRadius: '50%', background: '#f1c682', display: 'inline-block' } }),
@@ -592,6 +598,7 @@ function OasisApp() {
       'div',
       {
         className: 'scrub-dock',
+        
       },
       React.createElement(
         'button',
@@ -601,6 +608,7 @@ function OasisApp() {
           type: 'button',
           title: orbitLocked ? 'Orbit Locked — click to unlock camera' : 'Orbit Unlocked — click to lock camera',
           'aria-label': orbitLocked ? 'Unlock Orbit Camera' : 'Lock Orbit Camera',
+          
         },
         lockSvg,
         orbitLocked ? 'Locked' : 'Orbit'
@@ -610,6 +618,7 @@ function OasisApp() {
         {
           className: `sound-btn ${soundOn ? 'on' : ''}`,
           onClick: toggleSound, type: 'button', 'aria-label': 'Toggle Oasis Sound',
+          
         },
         React.createElement('span', {
           style: { width: 6, height: 6, borderRadius: '50%', background: soundOn ? '#9cf2d2' : '#f1c682', display: 'inline-block' },
@@ -628,54 +637,56 @@ function OasisApp() {
       React.createElement('span', { className: 'scrub-hint' }, orbitLocked ? 'Tap Ripple · Drag Wake' : 'Orbit Free · Tap Water')
     ),
     panelOpen && React.createElement(
-      'div',
-      {
-        key: 'studio-panel',
-        className: 'hud-panel',
-      },
-      React.createElement('div', { className: 'hud-title' }, 'Camera Presets'),
-      React.createElement(
-        'div', { className: 'preset-grid' },
-        Object.entries(CAMERA_PRESETS).map(([key, preset]) =>
-          React.createElement(
-            'button',
-            {
-              key, type: 'button',
-              className: `preset-btn ${activePreset === key ? 'active' : ''}`,
-              onClick: () => {
-                setActivePreset(key);
-                if (cameraRef.current && controlsRef.current) {
-                  cameraGoalRef.current = {
-                    startPos: cameraRef.current.position.clone(),
-                    endPos: new THREE.Vector3(...preset.pos),
-                    startTgt: controlsRef.current.target.clone(),
-                    endTgt: new THREE.Vector3(...preset.target),
-                    t: 0,
-                  };
-                }
+        'div',
+        {
+          key: 'studio-panel',
+          className: 'hud-panel',
+          
+        },
+        React.createElement('div', { className: 'hud-title' }, 'Camera Presets'),
+        React.createElement(
+          'div', { className: 'preset-grid' },
+          Object.entries(CAMERA_PRESETS).map(([key, preset]) =>
+            React.createElement(
+              'button',
+              {
+                key, type: 'button',
+                className: `preset-btn ${activePreset === key ? 'active' : ''}`,
+                
+                onClick: () => {
+                  setActivePreset(key);
+                  if (cameraRef.current && controlsRef.current) {
+                    cameraGoalRef.current = {
+                      startPos: cameraRef.current.position.clone(),
+                      endPos: new THREE.Vector3(...preset.pos),
+                      startTgt: controlsRef.current.target.clone(),
+                      endTgt: new THREE.Vector3(...preset.target),
+                      t: 0,
+                    };
+                  }
+                },
               },
-            },
-            preset.label
+              preset.label
+            )
           )
-        )
-      ),
-      React.createElement(
-        'div', { className: 'slider-row' },
-        React.createElement('div', { className: 'slider-label' }, React.createElement('span', null, 'Canopy Wind Sway'), React.createElement('span', null, windAmp.toFixed(2))),
-        React.createElement('input', { type: 'range', min: 0, max: 0.45, step: 0.01, value: windAmp, onChange: (e) => setWindAmp(parseFloat(e.target.value)) })
-      ),
-      React.createElement(
-        'div', { className: 'slider-row' },
-        React.createElement('div', { className: 'slider-label' }, React.createElement('span', null, 'Water Reflection'), React.createElement('span', null, Math.round(reflectStrength * 100) + '%')),
-        React.createElement('input', { type: 'range', min: 0.2, max: 1.3, step: 0.05, value: reflectStrength, onChange: (e) => setReflectStrength(parseFloat(e.target.value)) })
-      ),
-      React.createElement(
-        'div', { className: 'slider-row' },
-        React.createElement('div', { className: 'slider-label' }, React.createElement('span', null, 'Filmic Exposure'), React.createElement('span', null, exposure.toFixed(2))),
-        React.createElement('input', { type: 'range', min: 0.8, max: 1.4, step: 0.02, value: exposure, onChange: (e) => setExposure(parseFloat(e.target.value)) })
-      ),
-      React.createElement('div', { className: 'badge-row' }, React.createElement('span', null, 'Three.js 0.187.0 WebGL2'), React.createElement('span', null, 'Real-Data Oasis'))
-    )
+        ),
+        React.createElement(
+          'div', { className: 'slider-row' },
+          React.createElement('div', { className: 'slider-label' }, React.createElement('span', null, 'Canopy Wind Sway'), React.createElement('span', null, windAmp.toFixed(2))),
+          React.createElement('input', { type: 'range', min: 0, max: 0.45, step: 0.01, value: windAmp, onChange: (e) => setWindAmp(parseFloat(e.target.value)) })
+        ),
+        React.createElement(
+          'div', { className: 'slider-row' },
+          React.createElement('div', { className: 'slider-label' }, React.createElement('span', null, 'Water Reflection'), React.createElement('span', null, Math.round(reflectStrength * 100) + '%')),
+          React.createElement('input', { type: 'range', min: 0.2, max: 1.3, step: 0.05, value: reflectStrength, onChange: (e) => setReflectStrength(parseFloat(e.target.value)) })
+        ),
+        React.createElement(
+          'div', { className: 'slider-row' },
+          React.createElement('div', { className: 'slider-label' }, React.createElement('span', null, 'Filmic Exposure'), React.createElement('span', null, exposure.toFixed(2))),
+          React.createElement('input', { type: 'range', min: 0.8, max: 1.4, step: 0.02, value: exposure, onChange: (e) => setExposure(parseFloat(e.target.value)) })
+        ),
+        React.createElement('div', { className: 'badge-row' }, React.createElement('span', null, 'Three.js 0.187.0 WebGL2'), React.createElement('span', null, 'Real-Data Oasis'))
+      )
   );
 }
 

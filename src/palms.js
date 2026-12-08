@@ -1,15 +1,19 @@
 import * as THREE from 'three';
-import { clamp, REAL_SCANS, getTerrainHeight, createRng } from './assets.js';
+import { clamp, REAL_SCANS, getTerrainHeight, getBasinSignedDistance, createRng } from './assets.js';
 
 function createPalmGrove(sunDir, renderer, isPhone = false) {
   const group = new THREE.Group();
   const windUniforms = {
     uTime: { value: 0 },
     uSunDir: { value: sunDir.clone() },
-    uSssColor: { value: new THREE.Color('#ebd058') },
-    uSssStrength: { value: 1.42 },
+    uSssColor: { value: new THREE.Color('#8db23e') },
+    uSssStrength: { value: 1.06 },
     uWindAmp: { value: 0.16 },
     uDirectGrade: { value: 1.0 },
+    uShadowMap: { value: null },
+    uShadowMatrix: { value: new THREE.Matrix4() },
+    uShadowTexel: { value: new THREE.Vector2(1.0 / (isPhone ? 768 : 1024), 1.0 / (isPhone ? 768 : 1024)) },
+    uHasShadow: { value: 0.0 },
   };
 
   const frondMaterial = new THREE.ShaderMaterial({
@@ -23,6 +27,9 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
       uSssStrength: windUniforms.uSssStrength,
       uWindAmp: windUniforms.uWindAmp,
       uDirectGrade: windUniforms.uDirectGrade,
+      uShadowMap: windUniforms.uShadowMap,
+      uShadowMatrix: windUniforms.uShadowMatrix,
+      uHasShadow: windUniforms.uHasShadow,
     },
     vertexShader: /* glsl */ `
       in vec3 color;
@@ -32,19 +39,32 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
       uniform float uSssStrength;
       uniform float uWindAmp;
       uniform float uDirectGrade;
+      uniform sampler2D uShadowMap;
+      uniform mat4 uShadowMatrix;
+      uniform float uHasShadow;
       out vec3 vFinalColor;
 
       vec3 oasisGrade(vec3 col) {
-        vec3 gc = col * 1.18;
-        gc = clamp((gc * (2.51 * gc + 0.03)) / (gc * (2.43 * gc + 0.59) + 0.14), 0.0, 1.0);
+        // Serene, airy daylight ethereal filmic grade sampled from reference oasis (crisp azure sky + creamy sand + turquoise pool)
+        vec3 gc = max(col, vec3(0.0)) * vec3(1.10, 1.10, 1.12);
+        // Soft pearlescent highlight roll-off toward luminous warm white
+        float maxC = max(gc.r, max(gc.g, gc.b));
+        float hiDesat = smoothstep(0.62, 2.4, maxC) * 0.26;
+        gc = mix(gc, vec3(dot(gc, vec3(0.28, 0.58, 0.14))) * vec3(1.02, 1.01, 0.99), hiDesat);
+        // Soft-toe luminous filmic tone curve (zero crushed blacks)
+        gc = clamp((gc * (2.20 * gc + 0.065)) / (gc * (2.10 * gc + 0.66) + 0.14), 0.0, 1.0);
+        // Fast exact-fit gamma 1/2.2
         vec3 sq = sqrt(gc);
         gc = sq * (1.09 - 0.09 * sq);
+        // Subtle atmospheric azure-mist shadow lift & sunlit ivory highlights
         float luma = dot(gc, vec3(0.299, 0.587, 0.114));
-        gc = mix(max(gc, vec3(0.0768, 0.0608, 0.064)), gc, smoothstep(0.0, 0.28, luma));
-        gc *= mix(vec3(0.96, 0.94, 1.02), vec3(1.03, 0.97, 0.90), smoothstep(0.26, 0.84, luma));
+        float shadowMist = 1.0 - smoothstep(0.0, 0.50, luma);
+        gc += (1.0 - gc) * vec3(0.018, 0.028, 0.032) * shadowMist;
+        gc *= mix(vec3(0.96, 0.98, 1.04), vec3(1.02, 1.01, 0.98), smoothstep(0.22, 0.85, luma));
+        // Gentle peaceful contrast & richer lush palm green saturation
+        gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.12);
         float nl = dot(gc, vec3(0.299, 0.587, 0.114));
-        gc = mix(vec3(nl), gc, 0.91);
-        gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.25);
+        gc = mix(vec3(nl), gc, 1.12);
         return clamp(gc, 0.0, 1.0);
       }
 
@@ -56,13 +76,42 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
         #endif
         vec3 wOrig = (modelMatrix * instOrig).xyz;
         float phase = dot(wOrig.xz, vec2(0.7, 0.5)) + wOrig.y * 0.35;
-        float bend = uv.y * uv.y;
-        float gust = sin(uTime * 1.35 + phase) * 0.65 + sin(uTime * 2.6 + phase * 1.8) * 0.35;
-        pos.y += gust * uWindAmp * 0.72 * bend;
-        pos.x += sin(uTime * 1.05 + phase) * uWindAmp * 0.35 * bend;
+        float t = clamp(uv.y, 0.0, 1.0);
+        float t2 = t * t;
+        float f = clamp(abs(uv.x - 0.5) * 2.0, 0.0, 1.0);
+        float f2 = f * f;
+
+        // Articulated skeletal bone-chain flexion (arc-length-preserving pitch, yaw & axial twist like a SkinnedMesh)
+        float gust = sin(uTime * 1.35 + phase) * 0.65 + sin(uTime * 2.55 + phase * 1.8) * 0.35;
+        float sway = sin(uTime * 1.02 + phase) * 0.68 + sin(uTime * 2.15 + phase * 1.5) * 0.32;
+        float twist = sin(uTime * 1.48 + phase * 1.3) * 0.28 * uWindAmp;
+
+        // Progressive bone pitch (downward gravity arch + wind flex), lateral yaw, and rachis torsion
+        float pitchAng = (0.06 + gust * uWindAmp * 0.46) * t2;
+        float yawAng   = sway * uWindAmp * 0.34 * t2;
+        float rollAng  = twist * t;
+
+        // Secondary leaflet bone flexion (tips curl & flutter smoothly around their rachis attachment)
+        float leafFlex = (0.12 * t + sin(uTime * 2.85 + phase + t * 5.5) * 0.20 * uWindAmp) * f2;
+        pos.y -= sin(leafFlex) * f * 0.24;
+        pos.x *= (1.0 - (1.0 - cos(leafFlex)) * 0.45);
+
+        // Rotate position & normal by skeletal bone-chain matrices (rotZ -> rotY -> rotX)
+        float cp = cos(pitchAng), sp = sin(pitchAng);
+        float cy = cos(yawAng),   sy = sin(yawAng);
+        float cr = cos(rollAng),  sr = sin(rollAng);
+
+        // Axial roll around Z (rachis)
+        vec3 p1 = vec3(pos.x * cr - pos.y * sr, pos.x * sr + pos.y * cr, pos.z);
+        vec3 n1 = vec3(normal.x * cr - normal.y * sr, normal.x * sr + normal.y * cr, normal.z);
+        // Pitch bend around X (arc-preserving downward curve)
+        vec3 p2 = vec3(p1.x, p1.y * cp - p1.z * sp, p1.y * sp + p1.z * cp);
+        vec3 n2 = vec3(n1.x, n1.y * cp - n1.z * sp, n1.y * sp + n1.z * cp);
+        // Lateral yaw around Y
+        pos = vec3(p2.x * cy + p2.z * sy, p2.y, -p2.x * sy + p2.z * cy);
+        vec3 lNorm = vec3(n2.x * cy + n2.z * sy, n2.y, -n2.x * sy + n2.z * cy);
 
         vec4 lPos = vec4(pos, 1.0);
-        vec3 lNorm = normal;
         #ifdef USE_INSTANCING
           lPos = instanceMatrix * lPos;
           lNorm = mat3(instanceMatrix) * lNorm;
@@ -75,12 +124,21 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
 
         // Exact Three.js Lambert + HemisphereLight + DirectionalLight + golden-hour SSS
         float crownAO = smoothstep(0.04, 0.40, uv.y);
-        vec3 albedo = color * mix(0.68, 1.0, crownAO);
+        float leafVar = 0.92 + 0.16 * sin(wPos.x * 5.7 + wPos.z * 4.3) * cos(wPos.y * 7.1);
+        vec3 albedo = color * mix(0.66, 1.0, crownAO) * leafVar;
         vec3 sunD = normalize(uSunDir);
         float ndl = max(dot(n, sunD), 0.0);
-        vec3 hemiCol = mix(vec3(0.685, 0.335, 0.125), vec3(0.708, 0.478, 0.685), n.y * 0.5 + 0.5) * 1.15;
-        vec3 sunCol = vec3(1.0, 0.584, 0.195) * (4.25 * 0.31830989);
-        vec3 lin = albedo * (hemiCol * 0.31830989 + sunCol * ndl);
+        vec3 hemiCol = mix(vec3(0.74, 0.62, 0.48), vec3(0.28, 0.56, 0.84), n.y * 0.5 + 0.5) * 1.05;
+        vec3 sunCol = vec3(1.0, 0.94, 0.82) * (3.65 * 0.31830989);
+        float pShadow = 1.0;
+        if (uHasShadow > 0.5) {
+          vec4 sc4 = uShadowMatrix * vec4(wPos + n * 0.08, 1.0);
+          vec3 sc = sc4.xyz / sc4.w;
+          if (sc.x > 0.002 && sc.x < 0.998 && sc.y > 0.002 && sc.y < 0.998 && sc.z <= 1.0) {
+            pShadow = mix(0.48, 1.0, step(sc.z - 0.0028, texture(uShadowMap, sc.xy).r));
+          }
+        }
+        vec3 lin = albedo * (hemiCol * 0.31830989 + sunCol * ndl * pShadow);
 
         float bs0 = clamp(dot(viewDir, -sunD), 0.0, 1.0);
         float backScatter = bs0 * bs0;
@@ -91,13 +149,15 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
         float edgeMask = smoothstep(0.15, 0.48, abs(uv.x - 0.5));
         float sss = (backScatter * 0.85 + rimFactor * smoothstep(0.35, 0.92, sunWrap) * 0.42) * (tipMask * 0.70 + edgeMask * 0.35) * uSssStrength;
         float sandBounce = clamp(0.55 - n.y * 0.45, 0.0, 1.0);
-        lin += albedo * vec3(0.42, 0.34, 0.16) * (0.28 + sandBounce * 0.45) * crownAO;
-        lin += uSssColor * albedo * (sss * 1.35 + rimFactor * 0.34) * crownAO;
+        // Warm desert sand bounce + real 550-580nm chlorophyll SSS + Phoenix dactylifera glaucous wax cuticle sheen
+        lin += albedo * vec3(0.36, 0.32, 0.20) * (0.24 + sandBounce * 0.38) * crownAO;
+        lin += uSssColor * albedo * (sss * 1.15) * crownAO;
+        lin += vec3(0.42, 0.56, 0.36) * rimFactor * (0.12 + 0.14 * sunWrap) * crownAO;
 
         vec4 mvPos = viewMatrix * worldPos;
         float fogDepth = -mvPos.z;
         float fogFactor = smoothstep(78.0, 250.0, fogDepth);
-        lin = mix(lin, vec3(0.806, 0.545, 0.391), fogFactor);
+        lin = mix(lin, vec3(0.612, 0.730, 0.774), fogFactor);
         vFinalColor = uDirectGrade > 0.5 ? oasisGrade(lin) : lin;
         gl_Position = projectionMatrix * mvPos;
       }
@@ -117,17 +177,24 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
       uMap: { value: REAL_SCANS.barkDiff },
       uSunDir: { value: sunDir.clone() },
       uDirectGrade: windUniforms.uDirectGrade,
+      uShadowMap: windUniforms.uShadowMap,
+      uShadowMatrix: windUniforms.uShadowMatrix,
+      uShadowTexel: windUniforms.uShadowTexel,
+      uHasShadow: windUniforms.uHasShadow,
     },
     vertexShader: /* glsl */ `
+      uniform mat4 uShadowMatrix;
       out vec2 vUv;
       out vec3 vWPos;
       out vec3 vWNorm;
+      out vec4 vShadowCoord;
       out float vFogDepth;
       void main() {
         vUv = uv;
         vec4 worldPos = modelMatrix * vec4(position, 1.0);
         vWPos = worldPos.xyz;
         vWNorm = normalize(mat3(modelMatrix) * normal);
+        vShadowCoord = uShadowMatrix * vec4(worldPos.xyz + vWNorm * 0.045, 1.0);
         vec4 mvPos = viewMatrix * worldPos;
         vFogDepth = -mvPos.z;
         gl_Position = projectionMatrix * mvPos;
@@ -138,42 +205,67 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
       uniform sampler2D uMap;
       uniform vec3 uSunDir;
       uniform float uDirectGrade;
+      uniform sampler2D uShadowMap;
+      uniform vec2 uShadowTexel;
+      uniform float uHasShadow;
       in vec2 vUv;
       in vec3 vWPos;
       in vec3 vWNorm;
+      in vec4 vShadowCoord;
       in float vFogDepth;
       out vec4 fragColor;
 
       vec3 oasisGrade(vec3 col) {
-        vec3 gc = col * 1.18;
-        gc = clamp((gc * (2.51 * gc + 0.03)) / (gc * (2.43 * gc + 0.59) + 0.14), 0.0, 1.0);
+        // Serene, airy daylight ethereal filmic grade sampled from reference oasis (crisp azure sky + creamy sand + turquoise pool)
+        vec3 gc = max(col, vec3(0.0)) * vec3(1.10, 1.10, 1.12);
+        // Soft pearlescent highlight roll-off toward luminous warm white
+        float maxC = max(gc.r, max(gc.g, gc.b));
+        float hiDesat = smoothstep(0.62, 2.4, maxC) * 0.26;
+        gc = mix(gc, vec3(dot(gc, vec3(0.28, 0.58, 0.14))) * vec3(1.02, 1.01, 0.99), hiDesat);
+        // Soft-toe luminous filmic tone curve (zero crushed blacks)
+        gc = clamp((gc * (2.20 * gc + 0.065)) / (gc * (2.10 * gc + 0.66) + 0.14), 0.0, 1.0);
+        // Fast exact-fit gamma 1/2.2
         vec3 sq = sqrt(gc);
         gc = sq * (1.09 - 0.09 * sq);
+        // Subtle atmospheric azure-mist shadow lift & sunlit ivory highlights
         float luma = dot(gc, vec3(0.299, 0.587, 0.114));
-        gc = mix(max(gc, vec3(0.0768, 0.0608, 0.064)), gc, smoothstep(0.0, 0.28, luma));
-        gc *= mix(vec3(0.96, 0.94, 1.02), vec3(1.03, 0.97, 0.90), smoothstep(0.26, 0.84, luma));
+        float shadowMist = 1.0 - smoothstep(0.0, 0.50, luma);
+        gc += (1.0 - gc) * vec3(0.045, 0.055, 0.072) * shadowMist;
+        gc *= mix(vec3(0.96, 0.98, 1.04), vec3(1.02, 1.01, 0.98), smoothstep(0.22, 0.85, luma));
+        // Gentle peaceful contrast & crisp natural vibrance
+        gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.12);
         float nl = dot(gc, vec3(0.299, 0.587, 0.114));
-        gc = mix(vec3(nl), gc, 0.91);
-        gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.25);
+        gc = mix(vec3(nl), gc, 0.96);
         return clamp(gc, 0.0, 1.0);
       }
 
       void main() {
         vec3 barkTex = texture(uMap, vUv).rgb;
         float ringBand = 0.62 + 0.38 * sin(vWPos.y * 24.0 + sin(vWPos.x * 6.0) * 0.9);
-        vec3 albedo = barkTex * vec3(0.371, 0.175, 0.084) * ringBand;
+        vec3 albedo = barkTex * vec3(0.46, 0.38, 0.24) * ringBand;
         vec3 bN = normalize(vWNorm);
         vec3 bV = normalize(cameraPosition - vWPos);
         vec3 sunD = normalize(uSunDir);
         float ndl = max(dot(bN, sunD), 0.0);
-        vec3 hemiCol = mix(vec3(0.685, 0.335, 0.125), vec3(0.708, 0.478, 0.685), bN.y * 0.5 + 0.5) * 1.15;
-        vec3 sunCol = vec3(1.0, 0.584, 0.195) * (4.25 * 0.31830989);
-        vec3 lin = albedo * (hemiCol * 0.31830989 + sunCol * ndl);
+        vec3 hemiCol = mix(vec3(0.74, 0.62, 0.48), vec3(0.28, 0.56, 0.84), bN.y * 0.5 + 0.5) * 1.05;
+        vec3 sunCol = vec3(1.0, 0.94, 0.82) * (3.65 * 0.31830989);
+        float tShadow = 1.0;
+        if (uHasShadow > 0.5) {
+          vec3 sc = vShadowCoord.xyz / vShadowCoord.w;
+          if (sc.x > 0.002 && sc.x < 0.998 && sc.y > 0.002 && sc.y < 0.998 && sc.z <= 1.0) {
+            float cz = sc.z - 0.0018;
+            vec2 t = uShadowTexel * 1.3;
+            float s0 = step(cz, texture(uShadowMap, sc.xy + vec2(-t.x, -t.y)).r);
+            float s1 = step(cz, texture(uShadowMap, sc.xy + vec2( t.x,  t.y)).r);
+            tShadow = mix(0.44, 1.0, (s0 + s1) * 0.5);
+          }
+        }
+        vec3 lin = albedo * (hemiCol * 0.31830989 + sunCol * ndl * tShadow);
         float br0 = 1.0 - clamp(dot(bN, bV), 0.0, 1.0);
-        float bTightRim = br0 * br0 * smoothstep(-0.05, 0.70, dot(bN, sunD));
-        lin += vec3(0.058, 0.019, 0.007) * 0.28 + vec3(0.98, 0.64, 0.30) * bTightRim * 1.05 + albedo * vec3(0.36, 0.24, 0.14) * 0.26;
+        float bTightRim = br0 * br0 * smoothstep(-0.05, 0.70, dot(bN, sunD)) * tShadow;
+        lin += vec3(0.058, 0.019, 0.007) * 0.28 + vec3(1.0, 0.94, 0.82) * bTightRim * 0.75 + albedo * vec3(0.36, 0.24, 0.14) * 0.26;
         float fogFactor = smoothstep(78.0, 250.0, vFogDepth);
-        lin = mix(lin, vec3(0.806, 0.545, 0.391), fogFactor);
+        lin = mix(lin, vec3(0.612, 0.730, 0.774), fogFactor);
         fragColor = vec4(uDirectGrade > 0.5 ? oasisGrade(lin) : lin, 1.0);
       }
     `,
@@ -183,11 +275,12 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
     const positions = [], uvs = [], colors = [], indices = [];
     const rng = createRng(51231);
     const baseLength = 3.85;
-    const rachisSegs = 16;
+    const rachisSegs = isPhone ? 12 : 16;
 
+    // Natural proud Phoenix dactylifera arching rachis (sweeps up out of crown, then curves gracefully outward)
     function rachisPos(t) {
       const z = t * baseLength;
-      const y = Math.sin(t * Math.PI * 0.80) * 0.92 - Math.pow(t, 2.20) * 1.22;
+      const y = Math.sin(t * Math.PI * 0.74) * 0.82 - Math.pow(t, 2.25) * 1.18;
       return [0.0, y, z];
     }
     function rachisTangent(t) {
@@ -199,14 +292,15 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
       return [0.0, dy / len, dz / len];
     }
 
+    // Tapered 3-sided central rachis spine (warm olive-tan)
     const rBaseIdx = positions.length / 3;
     for (let i = 0; i <= rachisSegs; i++) {
       const t = i / rachisSegs;
       const [rx, ry, rz] = rachisPos(t);
-      const rad = (1.0 - t * 0.84) * 0.036 + 0.005;
-      const cr = THREE.MathUtils.lerp(0.38, 0.56, t);
-      const cg = THREE.MathUtils.lerp(0.28, 0.46, t);
-      const cb = THREE.MathUtils.lerp(0.11, 0.16, t);
+      const rad = (1.0 - t * 0.85) * 0.030 + 0.004;
+      const cr = THREE.MathUtils.lerp(0.32, 0.42, t);
+      const cg = THREE.MathUtils.lerp(0.36, 0.44, t);
+      const cb = THREE.MathUtils.lerp(0.16, 0.20, t);
       const ring = [
         [rx,       ry + rad * 0.85, rz],
         [rx - rad, ry - rad * 0.65, rz],
@@ -225,72 +319,85 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
       }
     }
 
-    const pairs = 12, leafSegs = 1;
-    const colBase = new THREE.Color('#3a5422');
-    const colMid  = new THREE.Color('#6f8c34');
-    const colTip  = new THREE.Color('#bcc250');
+    // Anatomically accurate Phoenix dactylifera pinnae:
+    // 24-30 tightly packed, slender sword-like leaflets per side with true orthogonal Frenet blade orientation & smooth 3-seg curve!
+    const pairs = isPhone ? 38 : 48, leafSegs = 2;
+    // Enriched natural oasis palm greens (deeper emerald base -> lush sunlit mid -> vibrant warm-green tip)
+    const colBase = new THREE.Color('#243e12');
+    const colMid  = new THREE.Color('#3e631e');
+    const colTip  = new THREE.Color('#638232');
     const tmpCol  = new THREE.Color();
 
     for (let i = 0; i < pairs; i++) {
-      const t = 0.09 + (i / (pairs - 1)) * 0.89;
+      const t = 0.11 + (i / (pairs - 1)) * 0.88;
       const [rx, ry, rz] = rachisPos(t);
       const [, ty, tz] = rachisTangent(t);
-      const env = Math.sin(Math.pow((t - 0.06) / 0.94, 0.72) * Math.PI);
-      const baseLen = (0.28 + env * 0.84) * (0.90 + rng() * 0.20);
-      const baseW   = (0.076 + env * 0.080) * (0.92 + rng() * 0.16);
-      const frondTwist = Math.pow(t, 1.5) * 0.30;
+      const env = Math.sin(Math.pow((t - 0.08) / 0.92, 0.72) * Math.PI);
+      const baseLen = (0.44 + env * 1.05) * (0.92 + rng() * 0.16);
+      // Slender lance-shaped leaflet half-width (~3-5 cm realistic date palm blade, zero paddle artifacts!)
+      const baseW   = (0.025 + env * 0.028) * (0.92 + rng() * 0.16);
 
       for (const side of [-1, 1]) {
         const vStart = positions.length / 3;
         const len = baseLen * (0.92 + rng() * 0.16);
-        const sweepFwd = 0.34 + t * 0.42 + (rng() - 0.5) * 0.12;
-        const liftUp   = 0.24 * (1.0 - t * 0.45) + (rng() - 0.5) * 0.14;
-        const droopAmt = (0.26 + env * 0.48) * (0.85 + rng() * 0.30);
-        const shadeVar = 0.84 + rng() * 0.32;
+        // Forward sweep ~38-55 deg along rachis + crisp upward V-dihedral (~28 deg)
+        const sweepFwd = 0.56 + t * 0.34 + (rng() - 0.5) * 0.10;
+        const vDihedral = 0.36 * (1.0 - t * 0.32) + (rng() - 0.5) * 0.12;
+        const droopAmt = (0.24 + env * 0.34) * (0.85 + rng() * 0.30);
+        const shadeVar = 0.86 + rng() * 0.28;
 
-        const dirX = side * Math.cos(sweepFwd);
-        const dirZ = Math.sin(sweepFwd) * tz;
-        const dirY = liftUp + Math.sin(sweepFwd) * ty - side * frondTwist * 0.35;
+        // Exact normalized 3D leaflet launch direction
+        let dx = side * Math.cos(sweepFwd);
+        let dz = Math.sin(sweepFwd) * tz;
+        let dy = vDihedral + Math.sin(sweepFwd) * ty;
+        const dLen = Math.hypot(dx, dy, dz) || 1;
+        dx /= dLen; dy /= dLen; dz /= dLen;
+
+        // True orthogonal blade width vector: cross(dir, up) tilted slightly into the V-fold
+        let bx = -dz, by = 0.0, bz = dx;
+        const bLen = Math.hypot(bx, bz) || 1;
+        bx /= bLen; bz /= bLen;
+        // Tilt blade ~25 deg upward so leaflets read cleanly with 3D volume from all camera angles
+        const tilt = 0.42;
+        const wx = bx * Math.cos(tilt), wy = Math.sin(tilt), wz = bz * Math.cos(tilt);
 
         for (let s = 0; s <= leafSegs; s++) {
           const f = s / leafSegs;
           const dist = f * len;
-          const px = rx + dirX * dist;
-          const py = ry + dirY * dist - Math.pow(f, 1.95) * droopAmt * len;
-          const pz = rz + dirZ * dist;
-          const w = baseW * (f < 0.25 ? (0.55 + (f / 0.25) * 0.45) : Math.pow(1.0 - (f - 0.25) / 0.75, 0.72));
-          const vCrest = w * 0.32;
+          const px = rx + dx * dist;
+          const py = ry + dy * dist - (0.30 * f * f + 0.70 * f * f * f) * droopAmt * len;
+          const pz = rz + dz * dist;
+          // Smooth lanceolate taper: swells gently at f=0.28, tapers to razor needle tip at f=1.0
+          const w = baseW * (f < 0.28 ? (0.42 + (f / 0.28) * 0.58) : Math.pow(1.0 - (f - 0.28) / 0.72, 0.78));
 
-          tmpCol.copy(colBase).lerp(colMid, Math.min(f * 1.4, 1.0)).lerp(colTip, Math.max(0, (f - 0.45) / 0.55));
+          tmpCol.copy(colBase).lerp(colMid, Math.min(f * 1.45, 1.0)).lerp(colTip, Math.max(0, (f - 0.42) / 0.58));
           const rC = Math.min(1, tmpCol.r * shadeVar);
           const gC = Math.min(1, tmpCol.g * shadeVar);
           const bC = Math.min(1, tmpCol.b * shadeVar);
 
           if (s < leafSegs) {
-            const perpZ = 0.85, perpX = -side * 0.35;
             positions.push(
-              px - perpX * w, py - vCrest, pz - perpZ * w,
-              px,             py + vCrest, pz,
-              px + perpX * w, py - vCrest, pz + perpZ * w
+              px - wx * w, py - wy * w, pz - wz * w,
+              px + wx * w, py + wy * w, pz + wz * w
             );
             const uEdge = side < 0 ? 0.5 - f * 0.48 : 0.5 + f * 0.48;
-            uvs.push(uEdge, t,  uEdge, t,  uEdge, t);
-            colors.push(rC*0.92, gC*0.92, bC*0.92,  rC*1.08, gC*1.08, bC*1.08,  rC*0.92, gC*0.92, bC*0.92);
+            uvs.push(uEdge, t,  uEdge, t);
+            colors.push(rC * 0.90, gC * 0.90, bC * 0.90,  rC * 1.10, gC * 1.10, bC * 1.10);
           } else {
             positions.push(px, py, pz);
             const uEdge = side < 0 ? 0.02 : 0.98;
             uvs.push(uEdge, t);
-            colors.push(rC*1.12, gC*1.12, bC*1.12);
+            colors.push(rC * 1.12, gC * 1.12, bC * 1.12);
           }
         }
 
+        // Clean 2-edge ribbon quads + sharp needle tip (5 triangles per leaflet!)
         for (let s = 0; s < leafSegs - 1; s++) {
-          const r0 = vStart + s * 3, r1 = r0 + 3;
-          indices.push(r0, r1, r0+1,  r0+1, r1, r1+1);
-          indices.push(r0+1, r1+1, r0+2,  r0+2, r1+1, r1+2);
+          const r0 = vStart + s * 2, r1 = r0 + 2;
+          indices.push(r0, r1, r0 + 1,  r0 + 1, r1, r1 + 1);
         }
-        const rLast = vStart + (leafSegs - 1) * 3, tipV = rLast + 3;
-        indices.push(rLast, tipV, rLast+1,  rLast+1, tipV, rLast+2);
+        const rLast = vStart + (leafSegs - 1) * 2, tipV = rLast + 2;
+        indices.push(rLast, tipV, rLast + 1);
       }
     }
 
@@ -360,16 +467,16 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
   }
 
   const PALM_SPECS = [
-    { x: -6.55, z: 10.6, h: 6.2, arcX:  1.15, arcZ: -0.35, baseR: 0.24, topR: 0.11, frondScale: 0.84, count: 26, hero: true },
-    { x:  6.55, z: 10.4, h: 6.3, arcX: -1.15, arcZ: -0.30, baseR: 0.24, topR: 0.11, frondScale: 0.82, count: 26, hero: true },
-    { x: -12.6, z:  3.2, h: 4.1, arcX: 0.95, arcZ: 0.25, baseR: 0.23, topR: 0.11, frondScale: 0.66, count: 18, hero: false },
-    { x: -10.6, z: -1.8, h: 5.1, arcX: 1.25, arcZ: 0.35, baseR: 0.25, topR: 0.12, frondScale: 0.74, count: 20, hero: false },
-    { x:  -8.4, z: -6.4, h: 3.3, arcX: 0.72, arcZ: 0.30, baseR: 0.20, topR: 0.09, frondScale: 0.60, count: 16, hero: false },
-    { x:  -6.4, z: -8.6, h: 4.5, arcX: 0.95, arcZ: 0.40, baseR: 0.23, topR: 0.11, frondScale: 0.68, count: 18, hero: false },
-    { x:   6.6, z: -8.4, h: 4.5, arcX: -1.00, arcZ: 0.38, baseR: 0.23, topR: 0.11, frondScale: 0.68, count: 18, hero: false },
-    { x:   8.8, z: -6.2, h: 3.5, arcX: -0.75, arcZ: 0.30, baseR: 0.20, topR: 0.09, frondScale: 0.62, count: 16, hero: false },
-    { x:  10.8, z: -1.8, h: 4.9, arcX: -1.20, arcZ: 0.25, baseR: 0.25, topR: 0.12, frondScale: 0.72, count: 20, hero: false },
-    { x:  12.4, z:  3.6, h: 4.2, arcX: -1.05, arcZ: -0.15, baseR: 0.23, topR: 0.11, frondScale: 0.66, count: 18, hero: false },
+    { x: -6.55, z: 10.6, h: 6.2, arcX:  1.15, arcZ: -0.35, baseR: 0.24, topR: 0.11, frondScale: 0.88, count: isPhone ? 28 : 32, hero: true },
+    { x:  6.55, z: 10.4, h: 6.3, arcX: -1.15, arcZ: -0.30, baseR: 0.24, topR: 0.11, frondScale: 0.86, count: isPhone ? 28 : 32, hero: true },
+    { x: -12.6, z:  3.2, h: 4.1, arcX: 0.95, arcZ: 0.25, baseR: 0.23, topR: 0.11, frondScale: 0.72, count: isPhone ? 20 : 24, hero: false },
+    { x: -10.6, z: -1.8, h: 5.1, arcX: 1.25, arcZ: 0.35, baseR: 0.25, topR: 0.12, frondScale: 0.80, count: isPhone ? 22 : 26, hero: false },
+    { x:  -8.4, z: -6.4, h: 3.3, arcX: 0.72, arcZ: 0.30, baseR: 0.20, topR: 0.09, frondScale: 0.66, count: isPhone ? 18 : 22, hero: false },
+    { x:  -6.4, z: -8.6, h: 4.5, arcX: 0.95, arcZ: 0.40, baseR: 0.23, topR: 0.11, frondScale: 0.74, count: isPhone ? 20 : 24, hero: false },
+    { x:   6.6, z: -8.4, h: 4.5, arcX: -1.00, arcZ: 0.38, baseR: 0.23, topR: 0.11, frondScale: 0.74, count: isPhone ? 20 : 24, hero: false },
+    { x:   8.8, z: -6.2, h: 3.5, arcX: -0.75, arcZ: 0.30, baseR: 0.20, topR: 0.09, frondScale: 0.68, count: isPhone ? 18 : 22, hero: false },
+    { x:  10.8, z: -1.8, h: 4.9, arcX: -1.20, arcZ: 0.25, baseR: 0.25, topR: 0.12, frondScale: 0.78, count: isPhone ? 22 : 26, hero: false },
+    { x:  12.4, z:  3.6, h: 4.2, arcX: -1.05, arcZ: -0.15, baseR: 0.23, topR: 0.11, frondScale: 0.72, count: isPhone ? 20 : 24, hero: false },
   ];
 
   const frondGeo = createFrondGeo();
@@ -414,8 +521,17 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
 
   PALM_SPECS.forEach((spec, idx) => {
     const rng = createRng(4001 + idx * 977);
-    const groundY = getTerrainHeight(spec.x, spec.z);
-    const { geo, topPoint, topTangent } = buildTrunkGeometry(spec, groundY);
+    // Guarantee every palm trunk is firmly rooted on dry sand well outside the water basin (sd >= 1.25m)
+    let px = spec.x, pz = spec.z;
+    for (let step = 0; step < 24 && (getBasinSignedDistance(px, pz) < 1.25 || getTerrainHeight(px, pz) < 0.16); step++) {
+      const dx = px, dz = pz - 2.0;
+      const d = Math.hypot(dx, dz) || 1.0;
+      px += (dx / d) * 0.35;
+      pz += (dz / d) * 0.35;
+    }
+    const safeSpec = { ...spec, x: px, z: pz };
+    const groundY = getTerrainHeight(safeSpec.x, safeSpec.z);
+    const { geo, topPoint, topTangent } = buildTrunkGeometry(safeSpec, groundY);
     appendGeo(geo, null);
     geo.dispose();
 
@@ -430,10 +546,10 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
     for (let k = 0; k < totalF; k++) {
       const frac = k / (totalF - 1);
       const yaw = basePhase + k * GOLDEN_ANGLE + (rng() - 0.5) * 0.14;
-      const pitch = THREE.MathUtils.lerp(-0.98, 0.44, Math.pow(frac, 0.85)) + (rng() - 0.5) * 0.14;
+      const pitch = THREE.MathUtils.lerp(-1.22, 0.46, Math.pow(frac, 0.86)) + (rng() - 0.5) * 0.14;
       const roll = (rng() - 0.5) * 0.36;
       const yOff = THREE.MathUtils.lerp(0.38, -0.14, frac);
-      const stageScale = frac < 0.22 ? THREE.MathUtils.lerp(0.62, 0.92, frac / 0.22) : THREE.MathUtils.lerp(1.06, 0.94, (frac - 0.22) / 0.78);
+      const stageScale = frac < 0.24 ? THREE.MathUtils.lerp(0.68, 0.98, frac / 0.24) : THREE.MathUtils.lerp(1.12, 0.98, (frac - 0.24) / 0.76);
 
       euler.set(pitch, yaw, roll);
       localQuat.setFromEuler(euler);

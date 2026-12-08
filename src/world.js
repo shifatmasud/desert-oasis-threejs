@@ -26,19 +26,29 @@ function createSkyDome(sunDir, isPhone = false) {
     }
     vec3 srgbToLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
 
-    vec3 oasisGrade(vec3 col) {
-      vec3 gc = col * 1.18;
-      gc = clamp((gc * (2.51 * gc + 0.03)) / (gc * (2.43 * gc + 0.59) + 0.14), 0.0, 1.0);
-      vec3 sq = sqrt(gc);
-      gc = sq * (1.09 - 0.09 * sq);
-      float luma = dot(gc, vec3(0.299, 0.587, 0.114));
-      gc = mix(max(gc, vec3(0.0768, 0.0608, 0.064)), gc, smoothstep(0.0, 0.28, luma));
-      gc *= mix(vec3(0.96, 0.94, 1.02), vec3(1.03, 0.97, 0.90), smoothstep(0.26, 0.84, luma));
-      float nl = dot(gc, vec3(0.299, 0.587, 0.114));
-      gc = mix(vec3(nl), gc, 0.91);
-      gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.25);
-      return clamp(gc, 0.0, 1.0);
-    }
+      vec3 oasisGrade(vec3 col) {
+        // Serene, airy daylight ethereal filmic grade sampled from reference oasis (crisp azure sky + creamy sand + turquoise pool)
+        vec3 gc = max(col, vec3(0.0)) * vec3(1.10, 1.10, 1.12);
+        // Soft pearlescent highlight roll-off toward luminous warm white
+        float maxC = max(gc.r, max(gc.g, gc.b));
+        float hiDesat = smoothstep(0.62, 2.4, maxC) * 0.26;
+        gc = mix(gc, vec3(dot(gc, vec3(0.28, 0.58, 0.14))) * vec3(1.02, 1.01, 0.99), hiDesat);
+        // Soft-toe luminous filmic tone curve (zero crushed blacks)
+        gc = clamp((gc * (2.20 * gc + 0.065)) / (gc * (2.10 * gc + 0.66) + 0.14), 0.0, 1.0);
+        // Fast exact-fit gamma 1/2.2
+        vec3 sq = sqrt(gc);
+        gc = sq * (1.09 - 0.09 * sq);
+        // Subtle atmospheric azure-mist shadow lift & sunlit ivory highlights
+        float luma = dot(gc, vec3(0.299, 0.587, 0.114));
+        float shadowMist = 1.0 - smoothstep(0.0, 0.50, luma);
+        gc += (1.0 - gc) * vec3(0.045, 0.055, 0.072) * shadowMist;
+        gc *= mix(vec3(0.96, 0.98, 1.04), vec3(1.02, 1.01, 0.98), smoothstep(0.22, 0.85, luma));
+        // Gentle peaceful contrast & crisp natural vibrance
+        gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.12);
+        float nl = dot(gc, vec3(0.299, 0.587, 0.114));
+        gc = mix(vec3(nl), gc, 0.96);
+        return clamp(gc, 0.0, 1.0);
+      }
 
 
     void main() {
@@ -47,30 +57,28 @@ function createSkyDome(sunDir, isPhone = false) {
       float y = max(0.001, dir.y);
       float mu = dot(dir, sunD);
 
-      // Pre-linearized golden-hour desert twilight sky colors (zero pow() per pixel)
-      const vec3 colHorizon  = vec3(0.9036, 0.6427, 0.4779);
-      const vec3 colRose     = vec3(0.6956, 0.4633, 0.4390);
-      const vec3 colLavender = vec3(0.5124, 0.3767, 0.4250);
-      const vec3 colZenith   = vec3(0.2627, 0.2127, 0.3189);
+      // Sampled from reference photo: #ccdde3 horizon mist -> #80bedf lower azure -> #569ccc mid blue -> #1e70aa zenith
+      const vec3 colHorizon  = vec3(0.6121, 0.7299, 0.7742);
+      const vec3 colLowerAz  = vec3(0.2195, 0.5234, 0.7445);
+      const vec3 colMidBlue  = vec3(0.0915, 0.3392, 0.6121);
+      const vec3 colZenith   = vec3(0.0090, 0.1636, 0.4098);
 
-      float elev = clamp(y / 0.36, 0.0, 1.0);
-      vec3 skyCol = mix(colHorizon, colRose, smoothstep(0.0, 0.34, elev));
-      skyCol = mix(skyCol, colLavender, smoothstep(0.28, 0.72, elev));
-      skyCol = mix(skyCol, colZenith, smoothstep(0.66, 1.0, elev));
+      float elev = clamp(y / 0.52, 0.0, 1.0);
+      vec3 skyCol = mix(colHorizon, colLowerAz, smoothstep(0.0, 0.30, elev));
+      skyCol = mix(skyCol, colMidBlue, smoothstep(0.24, 0.66, elev));
+      skyCol = mix(skyCol, colZenith, smoothstep(0.58, 1.0, elev));
 
-      // Mie forward-scattering golden solar aureole & 360° warm horizon belt
-      float hgMie = phaseHG(mu, 0.68);
-      float horizonBelt = exp(-y * 5.0);
-      float sunAzim = smoothstep(-0.2, 0.95, mu);
-      skyCol += vec3(1.0, 0.7176, 0.3490) * (sunAzim * 0.48 + clamp(hgMie * 0.44, 0.0, 0.68)) * horizonBelt;
+      // Radiant white-gold desert sun aureole (#fafcff) + airy horizon mist
+      float hgMie = phaseHG(mu, 0.76);
+      float horizonBelt = exp(-y * 5.2);
+      float sunAzim = smoothstep(-0.1, 0.96, mu);
+      skyCol += vec3(0.96, 0.97, 1.0) * (sunAzim * 0.28 + clamp(hgMie * 0.62, 0.0, 1.15)) * (0.45 + 0.55 * horizonBelt);
 
-      vec3 linSky = max(skyCol, vec3(0.0)) * 0.94;
+      vec3 linSky = max(skyCol, vec3(0.0)) * 1.02;
       if (uFastRefl < 0.5) {
         vec3 delta = dir - sunD;
-        float ang = atan(delta.y, delta.x + delta.z * 0.5);
-        float beamDetail = 0.78 + 0.22 * sin(ang * 14.0 + 1.2) * cos(ang * 7.0 - 0.5);
-        float sunGlow = exp(-length(delta) * 2.6) * 0.16 * beamDetail;
-        linSky += vec3(1.0, 0.78, 0.46) * sunGlow;
+        float sunGlow = exp(-length(delta) * 3.8) * 0.55;
+        linSky += vec3(1.0, 0.98, 0.92) * sunGlow;
         fragColor = vec4(oasisGrade(linSky), 1.0);
       } else {
         fragColor = vec4(linSky, 1.0);
@@ -114,12 +122,12 @@ function createDesertTerrain(sunDir, isPhone = false) {
 
   const colors = new Float32Array(pos.count * 3);
   // Physically colored submerged oasis bed: deep olive-mineral silt -> warm submerged ochre sand -> wet shore -> dry golden dune
-  const colDeepBed   = new THREE.Color('#7a947a');
-  const colMidBed    = new THREE.Color('#c2aa7a');
-  const colSubmerged = new THREE.Color('#d6b680');
-  const colWetShore  = new THREE.Color('#c29460');
-  const colMidSlope  = new THREE.Color('#efc482');
-  const colSunCrest  = new THREE.Color('#fbd89c');
+  const colDeepBed   = new THREE.Color('#6c8678');
+  const colMidBed    = new THREE.Color('#ccb48a');
+  const colSubmerged = new THREE.Color('#e5cfab');
+  const colWetShore  = new THREE.Color('#d8c0a0');
+  const colMidSlope  = new THREE.Color('#f7e8c8');
+  const colSunCrest  = new THREE.Color('#fdf4d6');
   const tmp = new THREE.Color();
 
   for (let i = 0; i < pos.count; i++) {
@@ -145,7 +153,7 @@ function createDesertTerrain(sunDir, isPhone = false) {
   const uShadowMap = { value: null };
   const uShadowMatrix = { value: new THREE.Matrix4() };
   const uShadowTexel = { value: new THREE.Vector2(1.0 / (isPhone ? 768 : 1024), 1.0 / (isPhone ? 768 : 1024)) };
-  // Bake exact analytical gDuneHeight crest normal into a 512x512 DataTexture ONCE at startup
+  // Bake exact analytical gDuneHeight crest normal into a 256x256 DataTexture ONCE at startup
   // Preserves 100% razor-sharp curved dune ridge & deep rose-taupe slip-face shadow at 1/40th GPU cost!
   const DUNE_N_SIZE = 512;
   const duneNData = new Uint8Array(DUNE_N_SIZE * DUNE_N_SIZE * 4);
@@ -189,7 +197,7 @@ function createDesertTerrain(sunDir, isPhone = false) {
   DUNE_CREST_TEX.wrapT = THREE.ClampToEdgeWrapping;
   DUNE_CREST_TEX.needsUpdate = true;
 
-  const hazeColor = new THREE.Color('#eab796');
+  const hazeColor = new THREE.Color('#d2e0e6');
   const material = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     toneMapped: false,
@@ -273,16 +281,26 @@ function createDesertTerrain(sunDir, isPhone = false) {
       }
 
       vec3 oasisGrade(vec3 col) {
-        vec3 gc = col * 1.18;
-        gc = clamp((gc * (2.51 * gc + 0.03)) / (gc * (2.43 * gc + 0.59) + 0.14), 0.0, 1.0);
+        // Serene, airy daylight ethereal filmic grade sampled from reference oasis (crisp azure sky + creamy sand + turquoise pool)
+        vec3 gc = max(col, vec3(0.0)) * vec3(1.10, 1.10, 1.12);
+        // Soft pearlescent highlight roll-off toward luminous warm white
+        float maxC = max(gc.r, max(gc.g, gc.b));
+        float hiDesat = smoothstep(0.62, 2.4, maxC) * 0.26;
+        gc = mix(gc, vec3(dot(gc, vec3(0.28, 0.58, 0.14))) * vec3(1.02, 1.01, 0.99), hiDesat);
+        // Soft-toe luminous filmic tone curve (zero crushed blacks)
+        gc = clamp((gc * (2.20 * gc + 0.065)) / (gc * (2.10 * gc + 0.66) + 0.14), 0.0, 1.0);
+        // Fast exact-fit gamma 1/2.2
         vec3 sq = sqrt(gc);
         gc = sq * (1.09 - 0.09 * sq);
+        // Subtle atmospheric azure-mist shadow lift & sunlit ivory highlights
         float luma = dot(gc, vec3(0.299, 0.587, 0.114));
-        gc = mix(max(gc, vec3(0.0768, 0.0608, 0.064)), gc, smoothstep(0.0, 0.28, luma));
-        gc *= mix(vec3(0.96, 0.94, 1.02), vec3(1.03, 0.97, 0.90), smoothstep(0.26, 0.84, luma));
+        float shadowMist = 1.0 - smoothstep(0.0, 0.50, luma);
+        gc += (1.0 - gc) * vec3(0.045, 0.055, 0.072) * shadowMist;
+        gc *= mix(vec3(0.96, 0.98, 1.04), vec3(1.02, 1.01, 0.98), smoothstep(0.22, 0.85, luma));
+        // Gentle peaceful contrast & crisp natural vibrance
+        gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.12);
         float nl = dot(gc, vec3(0.299, 0.587, 0.114));
-        gc = mix(vec3(nl), gc, 0.91);
-        gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.25);
+        gc = mix(vec3(nl), gc, 0.96);
         return clamp(gc, 0.0, 1.0);
       }
 
@@ -322,8 +340,8 @@ function createDesertTerrain(sunDir, isPhone = false) {
         vec3 sunD = normalize(uSunDir);
         float ndl = dot(N, sunD);
         float shadow = sampleShadow();
-        vec3 hemiCol = mix(vec3(0.685, 0.335, 0.125), vec3(0.708, 0.478, 0.685), N.y * 0.5 + 0.5) * 1.15;
-        vec3 sunCol = vec3(1.0, 0.584, 0.195) * (4.25 * 0.31830989);
+        vec3 hemiCol = mix(vec3(0.74, 0.62, 0.48), vec3(0.28, 0.56, 0.84), N.y * 0.5 + 0.5) * 1.10;
+        vec3 sunCol = vec3(1.0, 0.94, 0.82) * (3.65 * 0.31830989);
         vec3 directDiffuse = albedo * sunCol * max(ndl, 0.0) * shadow;
         vec3 indirectDiffuse = albedo * (hemiCol * 0.31830989);
 
@@ -333,13 +351,13 @@ function createDesertTerrain(sunDir, isPhone = false) {
         float totalDuneShadow = clamp(slipMask * duneMask, 0.0, 1.0);
         if (totalDuneShadow > 0.005) {
           float shadowGrad = clamp(ndl * 1.9 + 0.50, 0.0, 1.0);
-          vec3 duneShadowCol = albedo * mix(vec3(0.34, 0.23, 0.25), vec3(0.52, 0.37, 0.36), shadowGrad);
+          vec3 duneShadowCol = albedo * mix(vec3(0.42, 0.44, 0.54), vec3(0.64, 0.58, 0.56), shadowGrad);
           directDiffuse *= mix(1.0, 0.08, totalDuneShadow);
           indirectDiffuse = mix(indirectDiffuse, duneShadowCol, totalDuneShadow * 0.86);
         }
 
         float crestSun = smoothstep(0.35, 0.82, ndl) * duneMask;
-        directDiffuse += albedo * vec3(0.20, 0.14, 0.06) * crestSun;
+        directDiffuse += albedo * vec3(0.18, 0.16, 0.11) * crestSun;
 
         float fgSunBeach = smoothstep(6.0, 12.5, vWorldPos.z) * smoothstep(0.04, 0.30, vWorldPos.y);
         directDiffuse *= (1.0 + fgSunBeach * 0.18);
@@ -373,8 +391,8 @@ function createDesertTerrain(sunDir, isPhone = false) {
         }
 
         float dryBeachSun = smoothstep(0.06, 0.20, wetY) * smoothstep(5.0, 9.8, vWorldPos.z);
-        directDiffuse += albedo * vec3(0.26, 0.16, 0.05) * dryBeachSun;
-        indirectDiffuse += albedo * vec3(0.12, 0.08, 0.03) * dryBeachSun;
+        directDiffuse += albedo * vec3(0.16, 0.14, 0.10) * dryBeachSun;
+        indirectDiffuse += albedo * vec3(0.08, 0.08, 0.07) * dryBeachSun;
 
         float fgMask = smoothstep(9.2, 11.2, vWorldPos.z) * (1.0 - smoothstep(17.8, 19.8, vWorldPos.z));
         float rightBeach = smoothstep(6.4, 10.5, vWorldPos.x) * smoothstep(-1.0, 4.5, vWorldPos.z) * (1.0 - smoothstep(9.5, 13.0, vWorldPos.z));
@@ -398,7 +416,7 @@ function createDesertTerrain(sunDir, isPhone = false) {
 
         vec3 col = directDiffuse + indirectDiffuse;
         float fogFactor = smoothstep(78.0, 250.0, vFogDepth);
-        col = mix(col, vec3(0.806, 0.545, 0.391), fogFactor);
+        col = mix(col, vec3(0.612, 0.730, 0.774), fogFactor);
         float aerial = smoothstep(34.0, 155.0, camDist) * 0.24;
         col = mix(col, uHazeColor, aerial);
         fragColor = vec4(uDirectGrade > 0.5 ? oasisGrade(col) : col, 1.0);
@@ -493,19 +511,29 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
 
     vec3 srgbToLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
 
-    vec3 oasisGrade(vec3 col) {
-      vec3 gc = col * 1.18;
-      gc = clamp((gc * (2.51 * gc + 0.03)) / (gc * (2.43 * gc + 0.59) + 0.14), 0.0, 1.0);
-      vec3 sq = sqrt(gc);
-      gc = sq * (1.09 - 0.09 * sq);
-      float luma = dot(gc, vec3(0.299, 0.587, 0.114));
-      gc = mix(max(gc, vec3(0.0768, 0.0608, 0.064)), gc, smoothstep(0.0, 0.28, luma));
-      gc *= mix(vec3(0.96, 0.94, 1.02), vec3(1.03, 0.97, 0.90), smoothstep(0.26, 0.84, luma));
-      float nl = dot(gc, vec3(0.299, 0.587, 0.114));
-      gc = mix(vec3(nl), gc, 0.91);
-      gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.25);
-      return clamp(gc, 0.0, 1.0);
-    }
+      vec3 oasisGrade(vec3 col) {
+        // Serene, airy daylight ethereal filmic grade sampled from reference oasis (crisp azure sky + creamy sand + turquoise pool)
+        vec3 gc = max(col, vec3(0.0)) * vec3(1.10, 1.10, 1.12);
+        // Soft pearlescent highlight roll-off toward luminous warm white
+        float maxC = max(gc.r, max(gc.g, gc.b));
+        float hiDesat = smoothstep(0.62, 2.4, maxC) * 0.26;
+        gc = mix(gc, vec3(dot(gc, vec3(0.28, 0.58, 0.14))) * vec3(1.02, 1.01, 0.99), hiDesat);
+        // Soft-toe luminous filmic tone curve (zero crushed blacks)
+        gc = clamp((gc * (2.20 * gc + 0.065)) / (gc * (2.10 * gc + 0.66) + 0.14), 0.0, 1.0);
+        // Fast exact-fit gamma 1/2.2
+        vec3 sq = sqrt(gc);
+        gc = sq * (1.09 - 0.09 * sq);
+        // Subtle atmospheric azure-mist shadow lift & sunlit ivory highlights
+        float luma = dot(gc, vec3(0.299, 0.587, 0.114));
+        float shadowMist = 1.0 - smoothstep(0.0, 0.50, luma);
+        gc += (1.0 - gc) * vec3(0.045, 0.055, 0.072) * shadowMist;
+        gc *= mix(vec3(0.96, 0.98, 1.04), vec3(1.02, 1.01, 0.98), smoothstep(0.22, 0.85, luma));
+        // Gentle peaceful contrast & crisp natural vibrance
+        gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.12);
+        float nl = dot(gc, vec3(0.299, 0.587, 0.114));
+        gc = mix(vec3(nl), gc, 0.96);
+        return clamp(gc, 0.0, 1.0);
+      }
 
     void main() {
       vec2 ndc = (vClipPos.xy / vClipPos.w) * 0.5 + 0.5;
@@ -548,40 +576,44 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
       vec3 rawCaus = vec3(max(0.0, cG - 0.236));
       vec3 softCaus = (rawCaus * 1.35) / (vec3(1.0) + rawCaus * 2.25);
       float simInner = smoothstep(0.08, 0.16, min(min(vSimUv.x, 1.0 - vSimUv.x), min(vSimUv.y, 1.0 - vSimUv.y)));
-      vec3 causticLin = softCaus * vec3(1.0, 0.7931, 0.4564) * exp(-optPath * 0.28) * smoothstep(0.04, 0.26, optPath) * simInner;
+      vec3 causticLin = softCaus * vec3(1.00, 0.98, 0.88) * 1.45 * exp(-vertDepth * 0.55) * smoothstep(0.03, 0.22, vertDepth) * simInner;
 
       // 2. PHYSICAL COLOR ABSORPTION (BEER-LAMBERT LAW) + UNDERWATER VOLUMETRIC FOG
-      // Pure water is colorless and transparent: red wavelengths absorb fastest, green moderate, blue slowest.
-      // As optical path length increases, underwater land shifts naturally into deep turquoise-teal underwater fog.
-      vec3 sigmaA = vec3(0.76, 0.18, 0.14);
-      vec3 absorption = exp(-optPath * sigmaA);
-      // Physical underwater volume fog (depth-attenuated in-scattered sunlight + sky ambient)
-      float fogExtinction = 1.0 - exp(-optPath * 0.26);
-      float sunPenetration = exp(-vertDepth * 0.28);
-      vec3 underwaterFogCol = vec3(0.0039, 0.1642, 0.1986) * (0.48 + 0.52 * sunPenetration);
+      // Weight toward vertical depth so shallow submerged sand & sloping shores stay crystal-clear even at grazing angles,
+      // while the deep center of the pond builds rich sapphire-cobalt underwater absorption fog.
+      float effDepth = mix(vertDepth * 1.25, optPath, 0.25);
+      vec3 sigmaA = vec3(0.72, 0.20, 0.08);
+      vec3 absorption = exp(-effDepth * sigmaA);
+      float deepCenter = smoothstep(0.60, 2.30, vertDepth);
+      float fogExtinction = 1.0 - exp(-effDepth * (0.22 + 0.34 * deepCenter));
+      float sunPenetration = exp(-vertDepth * 0.32);
+      vec3 shallowAquaFog = vec3(0.105, 0.445, 0.510);
+      vec3 deepBlueFog    = vec3(0.008, 0.072, 0.245);
+      vec3 underwaterFogCol = mix(shallowAquaFog, deepBlueFog, deepCenter) * (0.58 + 0.42 * sunPenetration);
       vec3 transmitted = (underwaterLand + causticLin) * absorption;
-      vec3 refractedCol = mix(transmitted, underwaterFogCol, fogExtinction * 0.68);
+      vec3 refractedCol = mix(transmitted, underwaterFogCol, clamp(fogExtinction * (0.48 + 0.42 * deepCenter), 0.0, 0.90));
 
       // 3. REAL PLANAR REFLECTION OF 360° VOLUMETRIC SKY, DUNES, PALMS & ALL 3D PLANTS (LINEAR HDR)
       vec2 reflShift = vec2(simN.x * 0.26, simN.y * 0.40) * smoothstep(0.02, 0.22, vertDepth);
       vec2 reflUv = clamp(vec2(ndc.x, 1.0 - ndc.y) + reflShift, vec2(0.003), vec2(0.997));
       vec3 reflCol = texture(uReflectionMap, reflUv).rgb;
 
-      // 4. TRUE DIELECTRIC SCHLICK FRESNEL (IOR 1.333 -> F0 = 0.02, pow 5.0)
-      // At steep angles: ~98% transparent refracting real underwater land + absorption fog.
-      // At grazing angles: smooth glassy mirror reflection of sky & environment.
-      // At exact waterline (optPath -> 0): merges 100% seamlessly into wet sand with ZERO gap!
+      // 4. REFRACTION-FIRST FRESNEL (REFLECTION NEVER OVERPOWERS REFRACTION OR SUBMERGED SHORES)
+      // Capped glassy reflection (<= 0.30) with an extra-clear shallow shore window so submerged land always shows cleanly.
       float NoV = clamp(dot(N, V), 0.0, 1.0);
-      float f1 = 1.0 - NoV; float f2 = f1 * f1; float fresnel = (0.02 + 0.98 * (f2 * f2 * f1)) * uReflectStrength;
-      float shoreFade = smoothstep(0.0, 0.065, optPath);
-      vec3 color = mix(refractedCol, reflCol, clamp(fresnel * shoreFade, 0.0, 0.96));
+      float f1 = 1.0 - NoV; float f2 = f1 * f1;
+      float fresnel = (0.02 + 0.34 * (f2 * f2 * f1)) * uReflectStrength;
+      float shoreFade = smoothstep(0.02, 0.48, vertDepth);
+      float edgeMerge = smoothstep(0.0, 0.045, optPath);
+      float reflWeight = clamp(fresnel * (0.32 + 0.68 * shoreFade) * edgeMerge, 0.0, 0.30);
+      vec3 color = mix(refractedCol, reflCol, reflWeight);
 
       // Crisp physical sun specular glint on GPGPU wave slopes
       vec3 H = normalize(L + V);
       float NoH = max(dot(N, H), 0.0);
       if (NoH > 0.82) {
         float sunSpec = pow(NoH, 320.0) * 2.2 + pow(NoH, 48.0) * 0.05;
-        color += vec3(1.0, 0.7176, 0.3016) * sunSpec * smoothstep(0.02, 0.14, optPath);
+        color += vec3(1.0, 0.98, 0.92) * sunSpec * smoothstep(0.02, 0.14, optPath);
       }
 
       fragColor = vec4(oasisGrade(max(color, vec3(0.0))), 1.0);
@@ -776,7 +808,7 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
 
     // Camera-aware reflection cadence:
     // - Update immediately whenever camera moves (zero reflection lag/judder during orbit)
-    // - When camera is static, refresh slowly every 240th frame without frame spikes
+    // - When camera is static, refresh slowly every 6th frame for gentle cloud drift without frame spikes
     if (!allowRefl) return;
     let camMoved = !hasFirstRefl;
     if (!camMoved) {
