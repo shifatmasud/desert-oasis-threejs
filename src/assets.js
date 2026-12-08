@@ -72,36 +72,58 @@ const _IS_PHONE_ASSET = typeof navigator !== 'undefined' && (
   || (typeof window !== 'undefined' && Math.min(window.innerWidth || 999, window.innerHeight || 999) <= 640)
 );
 
+function makePlaceholderTex(r, g, b, isColor = true) {
+  const data = new Uint8Array([r, g, b, 255]);
+  const t = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+  t.wrapS = THREE.RepeatWrapping;
+  t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.needsUpdate = true;
+  return t;
+}
+
 export function loadRealScanTex(url, isColor = true, repX = 1, repY = 1) {
-  const tex = _texLoader.load(url, (loaded) => {
-    // Downscale 1K PBR scans to 512x512 on mobile (-75% texture RAM & VRAM)
-    const img = loaded.image;
-    if (_IS_PHONE_ASSET && img && img.width > 512 && typeof document !== 'undefined') {
-      const c = document.createElement('canvas');
-      c.width = 512; c.height = 512;
-      const ctx = c.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(img, 0, 0, 512, 512);
-        loaded.image = c;
-        loaded.needsUpdate = true;
-      }
-    }
-  });
+  const tex = new THREE.Texture();
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repX, repY);
   tex.anisotropy = _IS_PHONE_ASSET ? 1 : 2;
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+
+  const targetSize = _IS_PHONE_ASSET ? 256 : 512;
+  // Async off-main-thread decode & resize via createImageBitmap (zero main-thread long tasks!)
+  if (typeof fetch === 'function' && typeof createImageBitmap === 'function') {
+    fetch(url, { mode: 'cors' })
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => blob ? createImageBitmap(blob, { resizeWidth: targetSize, resizeHeight: targetSize, resizeQuality: 'medium' }) : null)
+      .then((bmp) => {
+        if (!bmp) return;
+        tex.image = bmp;
+        tex.needsUpdate = true;
+      })
+      .catch(() => {});
+  } else {
+    _texLoader.load(url, (loaded) => {
+      tex.image = loaded.image;
+      tex.needsUpdate = true;
+    });
+  }
   return tex;
 }
 
+const _neutralNor = makePlaceholderTex(128, 128, 255, false);
+const _neutralRough = makePlaceholderTex(220, 220, 220, false);
+
 export const REAL_SCANS = {
   sandDiff:      loadRealScanTex(REAL_SCAN_URIS.sandDiff, true, 1, 1),
-  sandNor:       loadRealScanTex(REAL_SCAN_URIS.sandNor, false, 1, 1),
-  sandRough:     loadRealScanTex(REAL_SCAN_URIS.sandRough, false, 1, 1),
+  sandNor:       _neutralNor,
+  sandRough:     _neutralRough,
   duneRippleNor: loadRealScanTex(REAL_SCAN_URIS.duneRippleNor, false, 1, 1),
   barkDiff:      loadRealScanTex(REAL_SCAN_URIS.barkDiff, true, 1, 5),
-  barkNor:       loadRealScanTex(REAL_SCAN_URIS.barkNor, false, 1, 5),
+  barkNor:       _IS_PHONE_ASSET ? _neutralNor : loadRealScanTex(REAL_SCAN_URIS.barkNor, false, 1, 5),
 };
 
 export const REAL_3D_PLANT_URLS = {
