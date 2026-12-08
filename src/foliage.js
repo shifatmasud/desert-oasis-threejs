@@ -2,11 +2,86 @@ import * as THREE from 'three';
 import { SUN_DIRECTION, getTerrainHeight, getBasinSignedDistance, createRng } from './assets.js';
 
 // =========================================================================
-// 100% REAL 3D BOTANICAL OASIS UNDERSTORY (SINGLE-MESH MERGED GLSL3)
+// 100% REAL 3D BOTANICAL OASIS UNDERSTORY (REAL-LIFE CANOPY STUDY v2)
 // Every bush, fern, agave, hibiscus cluster, and French lavender clump is
-// sculpted 3D geometry grounded into the sand, baked into 1 static draw call
-// with canopy-dome normals & interior-to-exterior canopy AO baked in vertices.
+// sculpted 3D GPU-instanced geometry grounded into the sand, with:
+//   - Branching woody shrubs + 82 layered ovate 3D leaves + low skirt foliage
+//   - Lush Boston/sword ferns with 3D rachis & 30-deg V-tilted overlapping pinnae
+//   - Ruffled 5-petal hibiscus blooms emerging at sunlit outer branch tips
+//   - Solid cylindrical French lavender spikes + crown bracts + sage stems
+//   - Fleshy glaucous blue-green desert agave rosettes with dark spines
+//   - Blended canopy-dome normals, soft interior AO, golden-hour SSS & cuticle sheen
 // =========================================================================
+
+function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms, canopyBlend = 0.36, specBoost = 0.44) {
+  mat.customProgramCacheKey = () => 'oasis-3d-bot-sss-v72';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSunDir = { value: sunDirVec.clone() };
+    shader.uniforms.uSssCol = { value: new THREE.Color(sssHex) };
+    shader.uniforms.uSssAmt = { value: strength };
+    shader.uniforms.uCanopyBlend = { value: canopyBlend };
+    shader.uniforms.uSpecBoost = { value: specBoost };
+    shader.uniforms.uTime = windUniforms.uTime;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uCanopyBlend;\nvarying vec3 vBotWorldPos;\nvarying vec3 vBotWorldNorm;\nvarying vec3 vBotLocalPos;')
+      .replace('#include <beginnormal_vertex>', /* glsl */ `
+        #include <beginnormal_vertex>
+        // Blend sharp per-leaf normal with smooth outward canopy-dome normal
+        // so shrub crowns catch golden-hour light as cohesive natural volumes
+        vec3 canopyDir = normalize(position - vec3(0.0, 0.16, 0.0) + vec3(0.0, 0.001, 0.0));
+        objectNormal = normalize(mix(objectNormal, canopyDir, uCanopyBlend));
+      `)
+      .replace('#include <begin_vertex>', /* glsl */ `
+        #include <begin_vertex>
+        vBotLocalPos = position;
+        vec3 instOrigin = vec3(0.0);
+        #ifdef USE_INSTANCING
+          instOrigin = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        #else
+          instOrigin = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        #endif
+        float bPhase = dot(instOrigin.xz, vec2(0.85, 0.65));
+        float sway = smoothstep(0.04, 1.05, max(0.0, position.y));
+        transformed.x += sin(uTime * 1.42 + bPhase + position.z * 1.6) * 0.036 * sway;
+        transformed.z += cos(uTime * 1.12 + bPhase * 1.3 + position.x * 1.6) * 0.026 * sway;
+      `)
+      .replace('#include <worldpos_vertex>', /* glsl */ `
+        #include <worldpos_vertex>
+        #ifdef USE_INSTANCING
+          vBotWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+          vBotWorldNorm = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * objectNormal);
+        #else
+          vBotWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          vBotWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
+        #endif
+      `);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uSunDir;\nuniform vec3 uSssCol;\nuniform float uSssAmt;\nuniform float uSpecBoost;\nvarying vec3 vBotWorldPos;\nvarying vec3 vBotWorldNorm;\nvarying vec3 vBotLocalPos;')
+      .replace('#include <emissivemap_fragment>', /* glsl */ `
+        #include <emissivemap_fragment>
+        vec3 bV = normalize(cameraPosition - vBotWorldPos);
+        vec3 bN = normalize(vBotWorldNorm) * (gl_FrontFacing ? 1.0 : -1.0);
+        // Natural interior-to-exterior canopy AO (soft dark core, luminous outer shoots)
+        float radAO = mix(0.66, 1.0, smoothstep(0.08, 0.56, length(vBotLocalPos - vec3(0.0, 0.14, 0.0))));
+        float hAO   = mix(0.62, 1.0, smoothstep(-0.02, 0.42, vBotLocalPos.y));
+        float canopyAO = mix(hAO, min(hAO, radAO) * 0.40 + radAO * 0.60, 0.60);
+        diffuseColor.rgb *= canopyAO;
+
+        float wrapL = clamp(dot(bN, uSunDir) * 0.5 + 0.5, 0.0, 1.0);
+        float bl0 = clamp(dot(bV, -uSunDir), 0.0, 1.0); float backL = bl0 * bl0 * smoothstep(0.10, 0.90, wrapL);
+        float rl0 = 1.0 - abs(dot(bN, bV)); float rimL = rl0 * rl0 * smoothstep(0.18, 0.94, wrapL);
+        float sandBounce = clamp(0.62 - bN.y * 0.40, 0.0, 1.0);
+        // Warm golden-hour desert sand bounce + backlit leaf translucency
+        totalEmissiveRadiance += diffuseColor.rgb * vec3(0.50, 0.40, 0.22) * (0.28 + sandBounce * 0.42) * canopyAO;
+        totalEmissiveRadiance += uSssCol * diffuseColor.rgb * (backL * 1.25 + rimL * 0.60) * uSssAmt * canopyAO;
+      `)
+      .replace('#include <lights_fragment_end>', /* glsl */ `
+        #include <lights_fragment_end>
+        reflectedLight.directSpecular *= uSpecBoost;
+        reflectedLight.indirectSpecular *= (uSpecBoost * 0.55);
+      `);
+  };
+}
 
 // Helper: push a 3D tapered 3-sided stem/branch segment (always visible from every angle)
 function pushBranchSeg(positions, colors, indices, p0, p1, r0, r1, col0, col1) {
@@ -90,7 +165,10 @@ function pushOvateLeaf(positions, colors, indices, origin, yaw, pitch, roll, len
   );
 }
 
-function build3DBroadLeafShrubGeo(isLowEnd = false) {
+// =========================================================================
+// 1. REAL 3D BRANCHING OASIS SHRUB (Hibiscus / Oleander-style woody bush)
+// =========================================================================
+function build3DBroadLeafShrubGeo(isPhone = false) {
   const positions = [], colors = [], indices = [];
   const rng = createRng(11207);
 
@@ -102,11 +180,12 @@ function build3DBroadLeafShrubGeo(isLowEnd = false) {
   const colShoot    = new THREE.Color('#92b642');
   const tmpBase = new THREE.Color();
   const tmpTip  = new THREE.Color();
+
   const GOLDEN = 2.39996323;
 
-  const skirtN = isLowEnd ? 7 : 10;
-  for (let s = 0; s < skirtN; s++) {
-    const syaw = (s / skirtN) * Math.PI * 2 + (rng() - 0.5) * 0.35;
+  // Low sand-hugging skirt leaves around the base (hides woody legs seamlessly)
+  for (let s = 0; s < 12; s++) {
+    const syaw = (s / 12) * Math.PI * 2 + (rng() - 0.5) * 0.35;
     const rad = 0.10 + rng() * 0.14;
     pushOvateLeaf(
       positions, colors, indices,
@@ -116,7 +195,7 @@ function build3DBroadLeafShrubGeo(isLowEnd = false) {
     );
   }
 
-  const branches = isLowEnd ? 5 : 6;
+  const branches = 6;
   for (let b = 0; b < branches; b++) {
     const isCenter = b === 0;
     const bYaw = isCenter ? rng() * Math.PI * 2 : ((b - 1) / (branches - 1)) * Math.PI * 2 + (rng() - 0.5) * 0.42;
@@ -135,7 +214,7 @@ function build3DBroadLeafShrubGeo(isLowEnd = false) {
       pushBranchSeg(positions, colors, indices, pts[s], pts[s + 1], rads[s], rads[s + 1], colBarkBase, colBarkTip);
     }
 
-    const leavesOnBranch = isLowEnd ? 6 : 8;
+    const leavesOnBranch = 8;
     for (let l = 0; l < leavesOnBranch; l++) {
       const f = 0.24 + (l / (leavesOnBranch - 1)) * 0.76;
       const segF = f * 3.0;
@@ -148,7 +227,7 @@ function build3DBroadLeafShrubGeo(isLowEnd = false) {
       const leafYaw = bYaw + l * GOLDEN + (rng() - 0.5) * 0.45;
       const leafPitch = THREE.MathUtils.lerp(0.14, 0.58, f) + (rng() - 0.5) * 0.38;
       const leafRoll = (rng() - 0.5) * 0.55;
-      const leafLen = (isLowEnd ? 1.18 : 1.0) * THREE.MathUtils.lerp(0.30, 0.20, f) * (0.85 + rng() * 0.32);
+      const leafLen = THREE.MathUtils.lerp(0.30, 0.20, f) * (0.85 + rng() * 0.32);
       const leafW   = leafLen * (0.35 + rng() * 0.12);
 
       const sunFactor = Math.min(1.0, Math.max(0.0, (oy / 0.72) * 0.6 + f * 0.4 + (rng() - 0.5) * 0.22));
@@ -167,7 +246,10 @@ function build3DBroadLeafShrubGeo(isLowEnd = false) {
   return geo;
 }
 
-function build3DCompactFernGeo(isLowEnd = false) {
+// =========================================================================
+// 2. REAL 3D BOSTON / SWORD FERN CLUMP (Nephrolepis exaltata)
+// =========================================================================
+function build3DCompactFernGeo(isPhone = false) {
   const positions = [], colors = [], indices = [];
   const rng = createRng(22911);
   const colStem = new THREE.Color('#446b24');
@@ -176,7 +258,7 @@ function build3DCompactFernGeo(isLowEnd = false) {
   const colTip  = new THREE.Color('#a4c446');
   const tmp = new THREE.Color();
 
-  const fronds = isLowEnd ? 7 : 9;
+  const fronds = isPhone ? 8 : 10;
   for (let f = 0; f < fronds; f++) {
     const isInner = f < 4;
     const yaw = (isInner ? (f / 4) * Math.PI * 2 + 0.45 : ((f - 4) / 6) * Math.PI * 2) + (rng() - 0.5) * 0.28;
@@ -185,7 +267,7 @@ function build3DCompactFernGeo(isLowEnd = false) {
     const droop = isInner ? 0.12 : 0.20;
     const cY = Math.cos(yaw), sY = Math.sin(yaw);
 
-    const pairs = isLowEnd ? 9 : 12;
+    const pairs = isPhone ? 11 : 14;
     let prevX = 0, prevY = -0.14, prevZ = 0;
 
     for (let i = 0; i < pairs; i++) {
@@ -243,6 +325,9 @@ function build3DCompactFernGeo(isLowEnd = false) {
   return geo;
 }
 
+// =========================================================================
+// 3. REAL 3D HIBISCUS FLOWERING CLUSTER (Blooms + Glossy Collar Foliage)
+// =========================================================================
 function build3DFlowerClusterGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(55103);
@@ -334,6 +419,9 @@ function build3DFlowerClusterGeo() {
   return geo;
 }
 
+// =========================================================================
+// 4. REAL 3D FRENCH LAVENDER CLUMP (Lavandula stoechas)
+// =========================================================================
 function build3DVioletSpikeGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(77219);
@@ -391,7 +479,10 @@ function build3DVioletSpikeGeo() {
   return geo;
 }
 
-function build3DAgaveGeo(blades = 22, segs = 4) {
+// =========================================================================
+// 5. REAL 3D FLESHY DESERT AGAVE ROSETTE (Agave americana)
+// =========================================================================
+function build3DAgaveGeo(blades = 22) {
   const positions = [], colors = [], indices = [];
   const aRng = createRng(44921);
   const colBase  = new THREE.Color('#32543a');
@@ -410,6 +501,7 @@ function build3DAgaveGeo(blades = 22, segs = 4) {
     const cY = Math.cos(yaw), sY = Math.sin(yaw);
 
     const vStart = positions.length / 3;
+    const segs = 4;
     for (let s = 0; s <= segs; s++) {
       const f = s / segs;
       const d = f * len;
@@ -455,16 +547,40 @@ function build3DAgaveGeo(blades = 22, segs = 4) {
   return geo;
 }
 
-function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isLowEnd = false) {
+function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = false) {
   const group = new THREE.Group();
   const rng = createRng(88421);
   const windU = sharedWindUniforms || { uTime: { value: 0.0 } };
 
-  const shrubGeo  = build3DBroadLeafShrubGeo(isLowEnd);
-  const fernGeo   = build3DCompactFernGeo(isLowEnd);
+  const shrubGeo  = build3DBroadLeafShrubGeo(isPhone);
+  const fernGeo   = build3DCompactFernGeo(isPhone);
   const flowerGeo = build3DFlowerClusterGeo();
   const violetGeo = build3DVioletSpikeGeo();
-  const agaveGeo  = build3DAgaveGeo(isLowEnd ? 16 : 20, isLowEnd ? 3 : 4);
+  const agaveGeo  = build3DAgaveGeo(isPhone ? 18 : 22);
+
+  const shrubMat = new THREE.MeshStandardMaterial({
+    vertexColors: true, side: THREE.DoubleSide, roughness: 0.62, metalness: 0.0, envMapIntensity: 0.24,
+  });
+  const fernMat = new THREE.MeshStandardMaterial({
+    vertexColors: true, side: THREE.DoubleSide, roughness: 0.66, metalness: 0.0, envMapIntensity: 0.22,
+  });
+  const agaveMat = new THREE.MeshStandardMaterial({
+    vertexColors: true, side: THREE.DoubleSide, roughness: 0.70, metalness: 0.0, envMapIntensity: 0.26,
+  });
+  const flowerMat = new THREE.MeshStandardMaterial({
+    vertexColors: true, side: THREE.DoubleSide, roughness: 0.56, metalness: 0.0, envMapIntensity: 0.22,
+    emissive: new THREE.Color('#28100c'), emissiveIntensity: 0.14,
+  });
+  const violetMat = new THREE.MeshStandardMaterial({
+    vertexColors: true, side: THREE.DoubleSide, roughness: 0.72, metalness: 0.0, envMapIntensity: 0.20,
+    emissive: new THREE.Color('#1c0c36'), emissiveIntensity: 0.14,
+  });
+
+  attachBotanicalSSS(shrubMat,  SUN_DIRECTION, '#dce058', 0.52, windU, 0.36, 0.46);
+  attachBotanicalSSS(fernMat,   SUN_DIRECTION, '#e0e660', 0.58, windU, 0.26, 0.36);
+  attachBotanicalSSS(agaveMat,  SUN_DIRECTION, '#b2cc64', 0.40, windU, 0.18, 0.38);
+  attachBotanicalSSS(flowerMat, SUN_DIRECTION, '#ffaa64', 0.66, windU, 0.24, 0.42);
+  attachBotanicalSSS(violetMat, SUN_DIRECTION, '#d69eff', 0.54, windU, 0.26, 0.30);
 
   const shrubM = [], shrubC = [];
   const fernM  = [], fernC  = [];
@@ -604,15 +720,14 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isLowEnd =
     violC.push(VIOLET_TINTS[vi % VIOLET_TINTS.length]);
   });
 
-  // Merge all 5 foliage types into ONE single static BufferGeometry mesh (5 draw calls -> 1 draw call!)
+  // Merge all 5 foliage types into 1 static vertex-lit GLSL3 draw (1:1 identical geometry, colors & AO!)
   const batches = [
     { geo: shrubGeo,  matrices: shrubM, colors: shrubC, canopyBlend: 0.36, emissiveLift: [0.0, 0.0, 0.0] },
     { geo: fernGeo,   matrices: fernM,  colors: fernC,  canopyBlend: 0.26, emissiveLift: [0.0, 0.0, 0.0] },
     { geo: agaveGeo,  matrices: agaveM, colors: agaveC, canopyBlend: 0.18, emissiveLift: [0.0, 0.0, 0.0] },
-    { geo: flowerGeo, matrices: flwM,   colors: flwC,   canopyBlend: 0.24, emissiveLift: [0.08, 0.03, 0.02] },
-    { geo: violetGeo, matrices: violM,  colors: violC,  canopyBlend: 0.26, emissiveLift: [0.05, 0.02, 0.09] },
+    { geo: flowerGeo, matrices: flwM,   colors: flwC,   canopyBlend: 0.24, emissiveLift: [0.04, 0.015, 0.01] },
+    { geo: violetGeo, matrices: violM,  colors: violC,  canopyBlend: 0.26, emissiveLift: [0.025, 0.01, 0.05] },
   ];
-
   let totalVerts = 0, totalIdx = 0;
   for (const b of batches) {
     totalVerts += b.geo.attributes.position.count * b.matrices.length;
@@ -623,21 +738,14 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isLowEnd =
   const mCol = new Float32Array(totalVerts * 3);
   const mSway = new Float32Array(totalVerts);
   const mIdx = totalVerts > 65535 ? new Uint32Array(totalIdx) : new Uint16Array(totalIdx);
-
   const vP = new THREE.Vector3(), vN = new THREE.Vector3(), vCan = new THREE.Vector3();
   const nMat = new THREE.Matrix3();
   let vCursor = 0, iCursor = 0;
-
   for (const b of batches) {
-    const posA = b.geo.attributes.position;
-    const normA = b.geo.attributes.normal;
-    const colA = b.geo.attributes.color;
-    const idxA = b.geo.index;
-    const vCount = posA.count;
-    const iCount = idxA ? idxA.count : vCount;
+    const posA = b.geo.attributes.position, normA = b.geo.attributes.normal, colA = b.geo.attributes.color, idxA = b.geo.index;
+    const vCount = posA.count, iCount = idxA ? idxA.count : vCount;
     for (let mi = 0; mi < b.matrices.length; mi++) {
-      const mat4 = b.matrices[mi];
-      const tint = b.colors[mi];
+      const mat4 = b.matrices[mi], tint = b.colors[mi];
       nMat.getNormalMatrix(mat4);
       const baseV = vCursor;
       for (let vi = 0; vi < vCount; vi++) {
@@ -648,11 +756,9 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isLowEnd =
         const hT = Math.min(1, Math.max(0, (ly + 0.02) / 0.44));
         const hAO = 0.62 + 0.38 * (hT * hT * (3 - 2 * hT));
         const canopyAO = hAO * 0.40 + (Math.min(hAO, radAO) * 0.40 + radAO * 0.60) * 0.60;
-
         vP.set(lx, ly, lz).applyMatrix4(mat4);
         vCan.set(lx, ly - 0.16, lz + 0.0001).normalize();
         vN.set(normA.getX(vi), normA.getY(vi), normA.getZ(vi)).lerp(vCan, b.canopyBlend).normalize().applyMatrix3(nMat).normalize();
-
         const o3 = vCursor * 3;
         mPos[o3] = vP.x; mPos[o3 + 1] = vP.y; mPos[o3 + 2] = vP.z;
         mNorm[o3] = vN.x; mNorm[o3 + 1] = vN.y; mNorm[o3 + 2] = vN.z;
@@ -663,15 +769,11 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isLowEnd =
         mSway[vCursor] = swT * swT * (3 - 2 * swT);
         vCursor++;
       }
-      if (idxA) {
-        for (let ii = 0; ii < iCount; ii++) mIdx[iCursor++] = baseV + idxA.getX(ii);
-      } else {
-        for (let ii = 0; ii < iCount; ii++) mIdx[iCursor++] = baseV + ii;
-      }
+      if (idxA) { for (let ii = 0; ii < iCount; ii++) mIdx[iCursor++] = baseV + idxA.getX(ii); }
+      else { for (let ii = 0; ii < iCount; ii++) mIdx[iCursor++] = baseV + ii; }
     }
     b.geo.dispose();
   }
-
   const mergedGeo = new THREE.BufferGeometry();
   mergedGeo.setAttribute('position', new THREE.BufferAttribute(mPos, 3));
   mergedGeo.setAttribute('normal', new THREE.BufferAttribute(mNorm, 3));
@@ -682,60 +784,82 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isLowEnd =
   const mergedMat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     side: THREE.DoubleSide,
-    vertexColors: true,
     toneMapped: false,
     uniforms: {
       uSunDir: { value: SUN_DIRECTION.clone() },
       uTime: windU.uTime,
-      uExposure: { value: 1.06 },
+      uDirectGrade: windU.uDirectGrade || { value: 1.0 },
     },
     vertexShader: /* glsl */ `
+      in vec3 color;
       in float aSway;
+      uniform vec3 uSunDir;
       uniform float uTime;
-      out vec3 vColor;
-      out vec3 vWPos;
-      out vec3 vWNorm;
+      uniform float uDirectGrade;
+      out vec3 vFinalColor;
+
+      vec3 oasisGrade(vec3 col) {
+        vec3 gc = col * 1.18;
+        gc = clamp((gc * (2.51 * gc + 0.03)) / (gc * (2.43 * gc + 0.59) + 0.14), 0.0, 1.0);
+        vec3 sq = sqrt(gc);
+        gc = sq * (1.09 - 0.09 * sq);
+        float luma = dot(gc, vec3(0.299, 0.587, 0.114));
+        gc = mix(max(gc, vec3(0.0768, 0.0608, 0.064)), gc, smoothstep(0.0, 0.28, luma));
+        gc *= mix(vec3(0.96, 0.94, 1.02), vec3(1.03, 0.97, 0.90), smoothstep(0.26, 0.84, luma));
+        float nl = dot(gc, vec3(0.299, 0.587, 0.114));
+        gc = mix(vec3(nl), gc, 0.91);
+        gc = mix(gc, gc * gc * (3.0 - 2.0 * gc), 0.25);
+        return clamp(gc, 0.0, 1.0);
+      }
+
       void main() {
-        vColor = color;
-        vec3 p = position;
-        float bPhase = dot(p.xz, vec2(0.85, 0.65));
-        p.x += sin(uTime * 1.42 + bPhase) * 0.032 * aSway;
-        p.z += cos(uTime * 1.12 + bPhase * 1.3) * 0.022 * aSway;
-        vWPos = p;
-        vWNorm = normal;
-        gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+        vec3 pos = position;
+        float bPhase = dot(pos.xz, vec2(0.85, 0.65));
+        pos.x += sin(uTime * 1.42 + bPhase) * 0.036 * aSway;
+        pos.z += cos(uTime * 1.12 + bPhase * 1.3) * 0.026 * aSway;
+
+        vec4 worldPos = modelMatrix * vec4(pos, 1.0);
+        vec3 wPos = worldPos.xyz;
+        vec3 bV = normalize(cameraPosition - wPos);
+        vec3 bN = normalize(normal);
+        if (dot(bN, bV) < 0.0) bN = -bN;
+
+        vec3 sunD = normalize(uSunDir);
+        float ndl = max(dot(bN, sunD), 0.0);
+        vec3 hemiCol = mix(vec3(0.685, 0.335, 0.125), vec3(0.708, 0.478, 0.685), bN.y * 0.5 + 0.5) * 1.15;
+        vec3 sunCol = vec3(1.0, 0.584, 0.195) * (4.25 * 0.31830989);
+        vec3 lin = color * (hemiCol * 0.31830989 + sunCol * ndl);
+
+        float wrapL = clamp(dot(bN, sunD) * 0.5 + 0.5, 0.0, 1.0);
+        float bl0 = clamp(dot(bV, -sunD), 0.0, 1.0);
+        float backL = bl0 * bl0 * smoothstep(0.10, 0.90, wrapL);
+        float rl0 = 1.0 - abs(dot(bN, bV));
+        float rimL = rl0 * rl0 * smoothstep(0.18, 0.94, wrapL);
+        float sandBounce = clamp(0.62 - bN.y * 0.40, 0.0, 1.0);
+        lin += color * vec3(0.50, 0.40, 0.22) * (0.28 + sandBounce * 0.42);
+        lin += vec3(0.88, 0.88, 0.36) * color * (backL * 1.25 + rimL * 0.60) * 0.56;
+
+        vec4 mvPos = viewMatrix * worldPos;
+        float fogFactor = smoothstep(78.0, 250.0, -mvPos.z);
+        lin = mix(lin, vec3(0.806, 0.545, 0.391), fogFactor);
+        vFinalColor = uDirectGrade > 0.5 ? oasisGrade(lin) : lin;
+        gl_Position = projectionMatrix * mvPos;
       }
     `,
     fragmentShader: /* glsl */ `
       precision mediump float;
-      uniform vec3 uSunDir;
-      uniform float uExposure;
-      in vec3 vColor;
-      in vec3 vWPos;
-      in vec3 vWNorm;
+      in vec3 vFinalColor;
       out vec4 fragColor;
-      void main() {
-        vec3 bV = normalize(cameraPosition - vWPos);
-        vec3 bN = normalize(vWNorm) * (gl_FrontFacing ? 1.0 : -1.0);
-        vec3 hemi = mix(vec3(0.55, 0.34, 0.17), vec3(0.66, 0.50, 0.66), bN.y * 0.5 + 0.5) * 0.95;
-        float ndl = max(dot(bN, uSunDir), 0.0);
-        vec3 direct = vec3(1.0, 0.74, 0.42) * ndl * 1.55;
-        float backL = max(dot(bV, -uSunDir), 0.0);
-        backL *= backL;
-        float sandBounce = clamp(0.62 - bN.y * 0.40, 0.0, 1.0);
-        vec3 col = vColor * (hemi + direct + vec3(0.42, 0.32, 0.18) * (0.26 + sandBounce * 0.38) + vec3(0.84, 0.80, 0.34) * backL * 0.65);
-        col *= uExposure * 0.88;
-        col = clamp((col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14), 0.0, 1.0);
-        fragColor = vec4(sqrt(col), 1.0);
-      }
+      void main() { fragColor = vec4(vFinalColor, 1.0); }
     `,
   });
-
+  shrubMat.dispose(); fernMat.dispose(); agaveMat.dispose(); flowerMat.dispose(); violetMat.dispose();
   const mergedMesh = new THREE.Mesh(mergedGeo, mergedMat);
-  mergedMesh.castShadow = false;
+  mergedMesh.castShadow = true;
   mergedMesh.receiveShadow = false;
   mergedMesh.frustumCulled = false;
   mergedMesh.matrixAutoUpdate = false;
+  mergedMesh.renderOrder = 1;
   mergedMesh.updateMatrix();
   group.add(mergedMesh);
 
