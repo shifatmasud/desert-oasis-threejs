@@ -108,7 +108,83 @@ function createSkyDome(sunDir, isPhone = false) {
   return mesh;
 }
 
-function createDesertTerrain(sunDir, isPhone = false) {
+
+function createBakedGIMap() {
+  // 128x128 World-Space Baked Global Illumination + Sky-Visibility AO Map (64 KB, baked once at startup)
+  // RGB = indirect radiosity bounce (warm desert sand + turquoise oasis water + emerald canopy)
+  // A   = baked sky visibility / ambient occlusion (dune horizon cavities + palm crown & shrub contact AO)
+  const SIZE = 128;
+  const data = new Uint8Array(SIZE * SIZE * 4);
+  const PALM_XY = [
+    [-6.55, 10.6, 4.4], [6.55, 10.4, 4.4], [-12.6, 3.2, 3.6], [-10.6, -1.8, 3.9],
+    [-8.4, -6.4, 3.2], [-6.4, -8.6, 3.7], [6.6, -8.4, 3.7], [8.8, -6.2, 3.2],
+    [10.8, -1.8, 3.9], [12.4, 3.6, 3.6],
+  ];
+  const DIRS = [
+    [1, 0], [-1, 0], [0, 1], [0, -1],
+    [0.707, 0.707], [-0.707, 0.707], [0.707, -0.707], [-0.707, -0.707],
+  ];
+  for (let iy = 0; iy < SIZE; iy++) {
+    const wz = -42.0 + (iy / (SIZE - 1)) * 68.0;
+    for (let ix = 0; ix < SIZE; ix++) {
+      const wx = -42.0 + (ix / (SIZE - 1)) * 84.0;
+      const h0 = getTerrainHeight(wx, wz);
+      const sd = getBasinSignedDistance(wx, wz);
+
+      // 1. Horizon sky-visibility occlusion from surrounding dunes
+      let occSum = 0.0;
+      for (let d = 0; d < 8; d++) {
+        const dx = DIRS[d][0], dz = DIRS[d][1];
+        const s1 = (getTerrainHeight(wx + dx * 3.5, wz + dz * 3.5) - h0) / 3.5;
+        const s2 = (getTerrainHeight(wx + dx * 9.5, wz + dz * 9.5) - h0) / 9.5;
+        const maxSlope = Math.max(0.0, s1, s2);
+        occSum += maxSlope / Math.sqrt(1.0 + maxSlope * maxSlope);
+      }
+      const duneSkyVis = clamp(1.0 - (occSum / 8.0) * 0.78, 0.56, 1.0);
+
+      // 2. Palm canopy & understory bank contact AO + chlorophyll bounce
+      let canopyOcc = 0.0;
+      for (let p = 0; p < PALM_XY.length; p++) {
+        const pd = Math.hypot(wx - PALM_XY[p][0], wz - PALM_XY[p][1]);
+        const r = PALM_XY[p][2];
+        if (pd < r) {
+          const k = 1.0 - pd / r;
+          canopyOcc += k * k * 0.42;
+        }
+      }
+      const shrubBank = smoothstep(0.2, 1.4, sd) * (1.0 - smoothstep(3.8, 6.8, sd)) * smoothstep(-10.5, -5.0, wz) * (1.0 - smoothstep(8.5, 13.5, wz));
+      const vegOcc = clamp(canopyOcc + shrubBank * 0.26, 0.0, 0.52);
+      const skyVis = clamp(duneSkyVis * (1.0 - vegOcc * 0.65), 0.36, 1.0);
+
+      // 3. Multi-bounce indirect radiosity:
+      //    - Turquoise lagoon water bounce radiating onto banks, trunks & overhanging fronds
+      //    - Warm sunlit desert sand radiosity in open sand & concave dune bowls
+      //    - Subtle sunlit emerald bounce beneath palm crowns & shrub banks
+      const waterProximity = 1.0 - smoothstep(-1.5, 8.2, sd);
+      const sandExposure = smoothstep(-0.6, 2.2, sd) * (0.68 + 0.32 * (1.0 - duneSkyVis));
+      const vegBounceW = clamp(canopyOcc * 1.15 + shrubBank * 0.55, 0.0, 0.85);
+
+      const giR = clamp(0.46 * sandExposure + 0.07 * waterProximity + 0.14 * vegBounceW, 0.0, 1.0);
+      const giG = clamp(0.39 * sandExposure + 0.34 * waterProximity + 0.26 * vegBounceW, 0.0, 1.0);
+      const giB = clamp(0.26 * sandExposure + 0.42 * waterProximity + 0.10 * vegBounceW, 0.0, 1.0);
+
+      const idx = (iy * SIZE + ix) * 4;
+      data[idx]     = Math.round(giR * 255);
+      data[idx + 1] = Math.round(giG * 255);
+      data[idx + 2] = Math.round(giB * 255);
+      data[idx + 3] = Math.round(skyVis * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, SIZE, SIZE, THREE.RGBAFormat);
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createDesertTerrain(sunDir, isPhone = false, bakedGITex = null) {
   const geometry = new THREE.PlaneGeometry(230, 185, isPhone ? 72 : 112, isPhone ? 60 : 92);
   geometry.rotateX(-Math.PI * 0.5);
   geometry.translate(0.0, 0.0, -52.0);
@@ -214,6 +290,8 @@ function createDesertTerrain(sunDir, isPhone = false) {
       uShadowTexel,
       uHasShadow: { value: 0.0 },
       uIsPhone: { value: isPhone ? 1.0 : 0.0 },
+      uBakedGI: { value: bakedGITex },
+      uHasGI: { value: bakedGITex ? 1.0 : 0.0 },
     },
     vertexShader: /* glsl */ `
       in vec3 color;
@@ -247,6 +325,8 @@ function createDesertTerrain(sunDir, isPhone = false) {
       uniform vec2 uShadowTexel;
       uniform float uHasShadow;
       uniform float uIsPhone;
+      uniform sampler2D uBakedGI;
+      uniform float uHasGI;
 
       in vec3 vWorldPos;
       in vec3 vWorldNormal;
@@ -343,7 +423,14 @@ function createDesertTerrain(sunDir, isPhone = false) {
         vec3 hemiCol = mix(vec3(0.74, 0.62, 0.48), vec3(0.28, 0.56, 0.84), N.y * 0.5 + 0.5) * 1.10;
         vec3 sunCol = vec3(1.0, 0.94, 0.82) * (3.65 * 0.31830989);
         vec3 directDiffuse = albedo * sunCol * max(ndl, 0.0) * shadow;
-        vec3 indirectDiffuse = albedo * (hemiCol * 0.31830989);
+        vec4 bakedGI = vec4(0.32, 0.28, 0.20, 1.0);
+        if (uHasGI > 0.5) {
+          vec2 giUv = clamp(vec2((vWorldPos.x + 42.0) / 84.0, (vWorldPos.z + 42.0) / 68.0), vec2(0.004), vec2(0.996));
+          bakedGI = texture(uBakedGI, giUv);
+        }
+        // Baked GI: sky-visibility AO modulates sky hemisphere; baked radiosity adds warm sand + turquoise pool bounce
+        float giBounceMask = 1.0 - max(ndl, 0.0) * shadow * 0.52;
+        vec3 indirectDiffuse = albedo * (hemiCol * 0.31830989 * mix(0.58, 1.0, bakedGI.a) + bakedGI.rgb * (0.28 * giBounceMask));
 
         // Razor-sharp dune slip-face dusty rose-taupe shadow
         float slipMask = 1.0 - smoothstep(0.14, 0.29, ndl);
@@ -417,6 +504,11 @@ function createDesertTerrain(sunDir, isPhone = false) {
         vec3 col = directDiffuse + indirectDiffuse;
         float fogFactor = smoothstep(78.0, 250.0, vFogDepth);
         col = mix(col, vec3(0.612, 0.730, 0.774), fogFactor);
+        // Subtle volumetric sunlit desert air in-scattering toward the sun
+        vec3 viewRay = normalize(vWorldPos - cameraPosition);
+        float sunScatter = pow(clamp(dot(viewRay, sunD), 0.0, 1.0), 4.0);
+        float volMist = smoothstep(18.0, 125.0, camDist) * (0.014 + 0.065 * sunScatter);
+        col += vec3(1.0, 0.93, 0.78) * volMist * (0.45 + 0.55 * shadow);
         float aerial = smoothstep(34.0, 155.0, camDist) * 0.24;
         col = mix(col, uHazeColor, aerial);
         fragColor = vec4(uDirectGrade > 0.5 ? oasisGrade(col) : col, 1.0);
@@ -870,4 +962,141 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
   };
 }
 
-export { createSkyDome, createDesertTerrain, createOasisWater };
+
+function createVolumetricLight(sunDir, isPhone = false) {
+  // Compact, shadow-guided 3D diagonal sun-shaft curtains streaming from the left palm canopy across the lagoon.
+  // 1 draw call (8 tris desktop / 6 tris phone), minimal screen overdraw (~1 ms GPU), zero dune blowout!
+  const configs = isPhone
+    ? [
+        { cx: -6.2, cz:  7.8, w: 12.0, h: 8.4, yaw: -0.22 },
+        { cx: -5.4, cz:  2.2, w: 13.0, h: 8.2, yaw: -0.18 },
+        { cx: -4.2, cz: -3.2, w: 12.0, h: 7.8, yaw: -0.15 },
+      ]
+    : [
+        { cx: -6.4, cz:  8.6, w: 12.2, h: 8.6, yaw: -0.22 },
+        { cx: -5.8, cz:  4.2, w: 13.0, h: 8.4, yaw: -0.19 },
+        { cx: -5.0, cz: -0.4, w: 13.0, h: 8.2, yaw: -0.17 },
+        { cx: -3.8, cz: -4.8, w: 12.0, h: 7.8, yaw: -0.14 },
+      ];
+  const positions = [], uvs = [], indices = [];
+  configs.forEach((c, i) => {
+    const hw = c.w * 0.5;
+    const cy = Math.cos(c.yaw), sy = Math.sin(c.yaw);
+    const y0 = 0.08, y1 = c.h;
+    const base = i * 4;
+    positions.push(
+      c.cx - hw * cy, y0, c.cz - hw * sy,
+      c.cx + hw * cy, y0, c.cz + hw * sy,
+      c.cx + hw * cy, y1, c.cz + hw * sy,
+      c.cx - hw * cy, y1, c.cz - hw * sy
+    );
+    uvs.push(0, 0,  1, 0,  1, 1,  0, 1);
+    indices.push(base, base + 1, base + 2,  base, base + 2, base + 3);
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+
+  const uniforms = {
+    uTime: { value: 0.0 },
+    uSunDir: { value: sunDir.clone() },
+    uShadowMap: { value: null },
+    uShadowMatrix: { value: new THREE.Matrix4() },
+    uHasShadow: { value: 0.0 },
+    uSliceWeight: { value: isPhone ? 0.072 : 0.056 },
+    uIsPhone: { value: isPhone ? 1.0 : 0.0 },
+  };
+
+  const material = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    transparent: true,
+    depthTest: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+    uniforms,
+    vertexShader: /* glsl */ `
+      out vec3 vWPos;
+      out vec2 vUv;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      precision mediump float;
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform sampler2D uShadowMap;
+      uniform mat4 uShadowMatrix;
+      uniform float uHasShadow;
+      uniform float uSliceWeight;
+      uniform float uIsPhone;
+      in vec3 vWPos;
+      in vec2 vUv;
+      out vec4 fragColor;
+
+      void main() {
+        // Soft radial/edge envelope so ribbon borders are completely invisible
+        float edgeX = smoothstep(0.0, 0.28, vUv.x) * (1.0 - smoothstep(0.68, 1.0, vUv.x));
+        float edgeY = smoothstep(0.0, 0.16, vUv.y) * (1.0 - smoothstep(0.76, 1.0, vUv.y));
+        float camDist = length(cameraPosition - vWPos);
+        float nearFade = smoothstep(3.0, 7.2, camDist);
+        float env = edgeX * edgeY * nearFade;
+        if (env < 0.004) discard;
+
+        // Real shadow-map volumetric visibility: palm fronds & trunks carve crisp diagonal crepuscular rays!
+        float lit = 1.0;
+        if (uHasShadow > 0.5) {
+          vec4 sc4 = uShadowMatrix * vec4(vWPos, 1.0);
+          vec3 sc = sc4.xyz / sc4.w;
+          if (sc.x > 0.005 && sc.x < 0.995 && sc.y > 0.005 && sc.y < 0.995 && sc.z <= 1.0) {
+            lit = step(sc.z - 0.002, texture(uShadowMap, sc.xy).r);
+          }
+        }
+        if (lit < 0.02) discard;
+
+        // Sun-aligned diagonal beam striations (projects world position perpendicular to sun rays)
+        vec3 sunD = normalize(uSunDir);
+        vec3 rayPerp = normalize(cross(sunD, vec3(0.0, 0.0, 1.0)));
+        float uBeam = dot(vWPos, rayPerp);
+        float beam1 = 0.5 + 0.5 * sin(uBeam * 2.15 + vWPos.z * 0.35 + uTime * 0.14);
+        float beam2 = 0.5 + 0.5 * sin(uBeam * 4.40 - vWPos.z * 0.28 - uTime * 0.10);
+        float shafts = pow(beam1 * 0.65 + beam2 * 0.35, 1.65);
+
+        // Henyey-Greenstein Mie forward scattering
+        vec3 viewDir = normalize(vWPos - cameraPosition);
+        float mu = dot(viewDir, sunD);
+        float g = 0.62;
+        float denom = max(0.10, 1.0 + g * g - 2.0 * g * mu);
+        float mie = (1.0 - g * g) / (denom * sqrt(denom));
+        float phase = clamp(0.32 + mie * 0.26, 0.24, 1.45);
+
+        // Warm golden-ivory sunbeams slanting from canopy down into cool turquoise-tinted lagoon mist
+        float waterProx = exp(-dot(vWPos.xz - vec2(0.0, 2.0), vWPos.xz - vec2(0.0, 2.0)) / 90.0);
+        vec3 shaftCol = mix(vec3(1.00, 0.92, 0.74), vec3(0.84, 0.96, 0.96), waterProx * (1.0 - vUv.y) * 0.32);
+
+        float alpha = lit * env * shafts * phase * uSliceWeight;
+        fragColor = vec4(shaftCol * alpha, 1.0);
+      }
+    `,
+  });
+
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 5;
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
+  return {
+    mesh,
+    uniforms,
+    update: (t) => { uniforms.uTime.value = t; },
+    dispose: () => { geo.dispose(); material.dispose(); },
+  };
+}
+
+export { createSkyDome, createDesertTerrain, createOasisWater, createBakedGIMap, createVolumetricLight };

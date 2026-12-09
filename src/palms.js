@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { clamp, REAL_SCANS, getTerrainHeight, getBasinSignedDistance, createRng } from './assets.js';
 
-function createPalmGrove(sunDir, renderer, isPhone = false) {
+function createPalmGrove(sunDir, renderer, isPhone = false, bakedGITex = null) {
   const group = new THREE.Group();
   const windUniforms = {
     uTime: { value: 0 },
@@ -14,6 +14,8 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
     uShadowMatrix: { value: new THREE.Matrix4() },
     uShadowTexel: { value: new THREE.Vector2(1.0 / (isPhone ? 768 : 1024), 1.0 / (isPhone ? 768 : 1024)) },
     uHasShadow: { value: 0.0 },
+    uBakedGI: { value: bakedGITex },
+    uHasGI: { value: bakedGITex ? 1.0 : 0.0 },
   };
 
   const frondMaterial = new THREE.ShaderMaterial({
@@ -30,6 +32,8 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
       uShadowMap: windUniforms.uShadowMap,
       uShadowMatrix: windUniforms.uShadowMatrix,
       uHasShadow: windUniforms.uHasShadow,
+      uBakedGI: windUniforms.uBakedGI,
+      uHasGI: windUniforms.uHasGI,
     },
     vertexShader: /* glsl */ `
       in vec3 color;
@@ -42,6 +46,8 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
       uniform sampler2D uShadowMap;
       uniform mat4 uShadowMatrix;
       uniform float uHasShadow;
+      uniform sampler2D uBakedGI;
+      uniform float uHasGI;
       out vec3 vFinalColor;
 
       vec3 oasisGrade(vec3 col) {
@@ -136,7 +142,15 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
             pShadow = mix(0.66, 1.0, step(sc.z - 0.0028, texture(uShadowMap, sc.xy).r));
           }
         }
-        vec3 lin = albedo * (hemiCol * 0.31830989 + sunCol * ndl * pShadow);
+        vec4 bakedGI = vec4(0.32, 0.28, 0.20, 1.0);
+        if (uHasGI > 0.5) {
+          vec2 giUv = clamp(vec2((wPos.x + 42.0) / 84.0, (wPos.z + 42.0) / 68.0), vec2(0.004), vec2(0.996));
+          bakedGI = texture(uBakedGI, giUv);
+        }
+        // Baked GI: palm frond undersides & crowns catch real turquoise lagoon + sunlit sand radiosity
+        float underMask = clamp(0.60 - upN.y * 0.45, 0.0, 1.0);
+        vec3 giFill = bakedGI.rgb * (0.28 + underMask * 0.44);
+        vec3 lin = albedo * (hemiCol * 0.31830989 * mix(0.72, 1.0, bakedGI.a) + giFill + sunCol * ndl * pShadow);
 
         float bs0 = clamp(dot(viewDir, -sunD), 0.0, 1.0);
         float backScatter = bs0 * bs0;
@@ -179,6 +193,8 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
       uShadowMatrix: windUniforms.uShadowMatrix,
       uShadowTexel: windUniforms.uShadowTexel,
       uHasShadow: windUniforms.uHasShadow,
+      uBakedGI: windUniforms.uBakedGI,
+      uHasGI: windUniforms.uHasGI,
     },
     vertexShader: /* glsl */ `
       uniform mat4 uShadowMatrix;
@@ -206,6 +222,8 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
       uniform sampler2D uShadowMap;
       uniform vec2 uShadowTexel;
       uniform float uHasShadow;
+      uniform sampler2D uBakedGI;
+      uniform float uHasGI;
       in vec2 vUv;
       in vec3 vWPos;
       in vec3 vWNorm;
@@ -258,7 +276,13 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
             tShadow = mix(0.44, 1.0, (s0 + s1) * 0.5);
           }
         }
-        vec3 lin = albedo * (hemiCol * 0.31830989 + sunCol * ndl * tShadow);
+        vec4 bakedGI = vec4(0.32, 0.28, 0.20, 1.0);
+        if (uHasGI > 0.5) {
+          vec2 giUv = clamp(vec2((vWPos.x + 42.0) / 84.0, (vWPos.z + 42.0) / 68.0), vec2(0.004), vec2(0.996));
+          bakedGI = texture(uBakedGI, giUv);
+        }
+        float trunkAO = mix(0.58, 1.0, bakedGI.a);
+        vec3 lin = albedo * (hemiCol * 0.31830989 * trunkAO + bakedGI.rgb * 0.42 + sunCol * ndl * tShadow);
         float br0 = 1.0 - clamp(dot(bN, bV), 0.0, 1.0);
         float bTightRim = br0 * br0 * smoothstep(-0.05, 0.70, dot(bN, sunD)) * tShadow;
         lin += vec3(0.058, 0.019, 0.007) * 0.28 + vec3(1.0, 0.94, 0.82) * bTightRim * 0.75 + albedo * vec3(0.36, 0.24, 0.14) * 0.26;

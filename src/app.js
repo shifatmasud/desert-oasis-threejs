@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { WATER_LEVEL, SUN_DIRECTION, clamp, createRng } from './assets.js';
-import { createSkyDome, createDesertTerrain, createOasisWater } from './world.js';
+import { createSkyDome, createDesertTerrain, createOasisWater, createBakedGIMap, createVolumetricLight } from './world.js';
 import { createPalmGrove } from './palms.js';
 import { createOasisFoliage } from './foliage.js';
 
@@ -196,7 +196,7 @@ function OasisApp() {
       || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
     const isWeakGpu = /Adreno.*50[0-9]|Adreno.*4[0-9]{2}|Mali-G5|Mali-T|UHD Graphics 600|UHD Graphics 605|HD Graphics 500|SwiftShader/i.test(gpuRendererStr)
       || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2);
-    const maxPixels = isPhone ? 178000 : (isWeakGpu ? 390000 : 1200000);
+    const maxPixels = isPhone ? 160000 : (isWeakGpu ? 390000 : 1200000);
     const getDpr = (w = width, h = height) => {
       const baseCap = isPhone ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.2);
       return clamp(Math.min(baseCap, Math.sqrt(maxPixels / Math.max(1, w * h))), 0.30, baseCap);
@@ -253,18 +253,21 @@ function OasisApp() {
 
     // Warm sand bounce folded into HemisphereLight ground color to halve directional light shader cost
 
+    const bakedGITex = createBakedGIMap();
     const sky = createSkyDome(SUN_DIRECTION, isPhone);
-    const terrain = createDesertTerrain(SUN_DIRECTION, isPhone);
-    const palms = createPalmGrove(SUN_DIRECTION, renderer, isPhone);
+    const terrain = createDesertTerrain(SUN_DIRECTION, isPhone, bakedGITex);
+    const palms = createPalmGrove(SUN_DIRECTION, renderer, isPhone, bakedGITex);
     impostorUniformsRef.current = [...(palms.impostorUniformsList || [])];
     windRef.current = palms.windUniforms;
     const water = createOasisWater(SUN_DIRECTION, renderer, isPhone);
+    const volumetric = createVolumetricLight(SUN_DIRECTION, isPhone);
     const foliage = createOasisFoliage(null, renderer, palms.windUniforms, isPhone);
     // Front-to-back opaque order for maximum Early-Z rejection (sky drawn LAST at z=1.0)
     while (palms.group.children.length) scene.add(palms.group.children[0]);
     while (foliage.group.children.length) scene.add(foliage.group.children[0]);
     scene.add(terrain);
     water.setSkyReflUniform(sky.material.uniforms.uFastRefl);
+    water.setReflectExclude(volumetric.mesh);
     const setDirectGrade = (v) => { terrain.material.userData.uDirectGrade.value = v; palms.windUniforms.uDirectGrade.value = v; };
     water.setGradeSetter(setDirectGrade);
     renderer.shadowMap.needsUpdate = true;
@@ -425,6 +428,7 @@ function OasisApp() {
           lastRefractScrub = goldenScrubRef.current;
           hasRefractSnap = true;
           water.mesh.visible = false;
+          volumetric.mesh.visible = false;
           sky.material.uniforms.uFastRefl.value = 1.0;
           setDirectGrade(0.0);
           renderer.setRenderTarget(postRT);
@@ -435,6 +439,7 @@ function OasisApp() {
           setDirectGrade(1.0);
           sky.material.uniforms.uFastRefl.value = 0.0;
           water.mesh.visible = true;
+          volumetric.mesh.visible = true;
           if (bootFrame < 3) return;
         }
       }
@@ -447,6 +452,7 @@ function OasisApp() {
     }
 
     scene.add(water.mesh);
+    scene.add(volumetric.mesh);
     scene.add(sky);
     water.material.uniforms.uSceneColor.value = refractRT.texture;
     waterMatRef.current = water.material;
@@ -454,9 +460,10 @@ function OasisApp() {
     const bakeStaticShadows = () => {
       shadowCam.lookAt(0.0, 0.0, 2.5);
       shadowCam.updateMatrixWorld(true);
-      const prevTerrainVis = terrain.visible, prevWaterVis = water.mesh.visible, prevSkyVis = sky.visible;
+      const prevTerrainVis = terrain.visible, prevWaterVis = water.mesh.visible, prevSkyVis = sky.visible, prevVolVis = volumetric.mesh.visible;
       terrain.visible = false;
       water.mesh.visible = false;
+      volumetric.mesh.visible = false;
       sky.visible = false;
       scene.overrideMaterial = depthOverrideMat;
       renderer.setRenderTarget(shadowRT);
@@ -466,6 +473,7 @@ function OasisApp() {
       renderer.setRenderTarget(null);
       terrain.visible = prevTerrainVis;
       water.mesh.visible = prevWaterVis;
+      volumetric.mesh.visible = prevVolVis;
       sky.visible = prevSkyVis;
       terrain.material.userData.uShadowMap.value = shadowRT.depthTexture;
       terrain.material.userData.uShadowMatrix.value.copy(shadowBiasMat).multiply(shadowCam.projectionMatrix).multiply(shadowCam.matrixWorldInverse);
@@ -473,6 +481,10 @@ function OasisApp() {
       palms.windUniforms.uShadowMap.value = shadowRT.depthTexture;
       palms.windUniforms.uShadowMatrix.value.copy(terrain.material.userData.uShadowMatrix.value);
       palms.windUniforms.uHasShadow.value = 1.0;
+      volumetric.uniforms.uShadowMap.value = shadowRT.depthTexture;
+      volumetric.uniforms.uShadowMatrix.value.copy(terrain.material.userData.uShadowMatrix.value);
+      volumetric.uniforms.uSunDir.value.copy(shadowCam.position).normalize();
+      volumetric.uniforms.uHasShadow.value = 1.0;
       sunLight.needsShadowBake = false;
     };
     scene.matrixWorldAutoUpdate = false;
@@ -506,6 +518,7 @@ function OasisApp() {
         if (g.t >= 1) cameraGoalRef.current = null;
       }
       palms.update(waterElapsed);
+      volumetric.update(waterElapsed);
       if (controls.enabled || cameraGoalRef.current) {
         controls.update();
         camera.updateMatrixWorld();
@@ -550,6 +563,8 @@ function OasisApp() {
       refractRT.dispose();
       refractCopyMat.dispose();
       water.dispose();
+      volumetric.dispose();
+      bakedGITex.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) container.removeChild(renderer.domElement);
     };

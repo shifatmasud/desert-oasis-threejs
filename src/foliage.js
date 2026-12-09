@@ -822,6 +822,8 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
       uShadowMap: windU.uShadowMap || { value: null },
       uShadowMatrix: windU.uShadowMatrix || { value: new THREE.Matrix4() },
       uHasShadow: windU.uHasShadow || { value: 0.0 },
+      uBakedGI: windU.uBakedGI || { value: null },
+      uHasGI: windU.uHasGI || { value: 0.0 },
     },
     vertexShader: /* glsl */ `
       in vec3 color;
@@ -832,6 +834,8 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
       uniform sampler2D uShadowMap;
       uniform mat4 uShadowMatrix;
       uniform float uHasShadow;
+      uniform sampler2D uBakedGI;
+      uniform float uHasGI;
       out vec3 vFinalColor;
 
       vec3 oasisGrade(vec3 col) {
@@ -884,7 +888,12 @@ function createOasisFoliage(_realGeos, _renderer, sharedWindUniforms, isPhone = 
         }
         float botVar = 0.91 + 0.18 * sin(wPos.x * 6.9 + wPos.z * 5.3) * cos(wPos.y * 8.4);
         vec3 bCol = color * botVar;
-        vec3 lin = bCol * (hemiCol * 0.31830989 + sunCol * ndl * fShadow);
+        vec4 bakedGI = vec4(0.32, 0.28, 0.20, 1.0);
+        if (uHasGI > 0.5) {
+          vec2 giUv = clamp(vec2((wPos.x + 42.0) / 84.0, (wPos.z + 42.0) / 68.0), vec2(0.004), vec2(0.996));
+          bakedGI = texture(uBakedGI, giUv);
+        }
+        vec3 lin = bCol * (hemiCol * 0.31830989 * mix(0.64, 1.0, bakedGI.a) + bakedGI.rgb * 0.36 + sunCol * ndl * fShadow);
 
         float wrapL = clamp(dot(bN, sunD) * 0.5 + 0.5, 0.0, 1.0);
         float bl0 = clamp(dot(bV, -sunD), 0.0, 1.0);
