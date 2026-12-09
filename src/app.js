@@ -169,6 +169,7 @@ function OasisApp() {
   const [panelOpen, setPanelOpen] = useState(false);
   const [activePreset, setActivePreset] = useState('reference');
   const [windAmp, setWindAmp] = useState(0.16);
+  const windAmpRef = useRef(0.16);
   const [reflectStrength, setReflectStrength] = useState(0.95);
   const [exposure, setExposure] = useState(1.06);
   const cameraGoalRef = useRef(null);
@@ -395,7 +396,13 @@ function OasisApp() {
     };
     const onPointerCancel = () => { isDraggingOrbit = false; lastHitX = 999; lastHitZ = 999; };
     let lastMoveMs = 0;
-    const onPointerMove = (e) => { const t = performance.now(); if (t - lastMoveMs < 16) return; lastMoveMs = t; handleWakeTrail(e.clientX, e.clientY, e.pointerType === 'touch'); };
+    const onPointerMove = (e) => {
+      if (!isDraggingOrbit || (e.pointerType === 'mouse' && e.buttons === 0)) return;
+      const t = performance.now();
+      if (t - lastMoveMs < 16) return;
+      lastMoveMs = t;
+      handleWakeTrail(e.clientX, e.clientY, e.pointerType === 'touch');
+    };
     domEl.addEventListener('pointerdown', onPointerDown, { passive: true });
     window.addEventListener('pointerup', onPointerUp, { passive: true });
     window.addEventListener('pointercancel', onPointerCancel, { passive: true });
@@ -489,7 +496,7 @@ function OasisApp() {
       lastTime = now;
       waterElapsed += dt;
       scrubWindBoost = Math.max(0, scrubWindBoost - dt * 0.18);
-      if (windRef.current) windRef.current.uWindAmp.value = Math.min(0.48, windAmp + scrubWindBoost);
+      if (windRef.current) windRef.current.uWindAmp.value = Math.min(0.48, windAmpRef.current + scrubWindBoost);
       if (cameraGoalRef.current) {
         const g = cameraGoalRef.current;
         g.t = Math.min(1, g.t + dt * 2.4);
@@ -551,7 +558,7 @@ function OasisApp() {
 
 
   useEffect(() => { if (controlsRef.current) controlsRef.current.enabled = !orbitLocked; }, [orbitLocked]);
-  useEffect(() => { if (windRef.current) windRef.current.uWindAmp.value = windAmp; }, [windAmp]);
+  useEffect(() => { windAmpRef.current = windAmp; if (windRef.current) windRef.current.uWindAmp.value = windAmp; }, [windAmp]);
   useEffect(() => { if (waterMatRef.current) waterMatRef.current.uniforms.uReflectStrength.value = reflectStrength; }, [reflectStrength]);
   useEffect(() => { if (rendererRef.current) rendererRef.current.toneMappingExposure = exposure; }, [exposure]);
   useEffect(() => {

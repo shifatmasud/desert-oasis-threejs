@@ -91,10 +91,9 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
         float yawAng   = sway * uWindAmp * 0.34 * t2;
         float rollAng  = twist * t;
 
-        // Secondary leaflet bone flexion (tips curl & flutter smoothly around their rachis attachment)
-        float leafFlex = (0.12 * t + sin(uTime * 2.85 + phase + t * 5.5) * 0.20 * uWindAmp) * f2;
-        pos.y -= sin(leafFlex) * f * 0.24;
-        pos.x *= (1.0 - (1.0 - cos(leafFlex)) * 0.45);
+        // Smooth, kink-free secondary leaflet tip flutter (pure continuous C-infinity flexion)
+        float leafFlex = sin(uTime * 2.6 + phase + t * 5.0) * 0.16 * uWindAmp * f2;
+        pos.y -= leafFlex * f * 0.18;
 
         // Rotate position & normal by skeletal bone-chain matrices (rotZ -> rotY -> rotX)
         float cp = cos(pitchAng), sp = sin(pitchAng);
@@ -325,32 +324,36 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
     const colTip  = new THREE.Color('#638232');
     const tmpCol  = new THREE.Color();
 
-    // Build ONE canonical unit leaflet-pair template (left & right are exact X-mirror twins)
+    // Build ONE canonical unit leaflet-pair template (exact X-mirror twins, true constant-curvature circular arc, zero elbow kink)
     const sweepFwd = 0.68;
-    const vDihedral = 0.06;
-    const droopAmt = 0.38;
-    const tilt = 0.0; // coplanar blade orientation so L and R sides match identically from every 3/4 camera angle
+    const startPitch = 0.14;  // gentle upward launch from spine
+    const bendArc = 0.78;     // uniform constant-curvature downward arch (~45 deg total, zero elbow kink)
     const unitPair = [];
     for (const side of [-1, 1]) {
-      let dx = side * Math.cos(sweepFwd);
-      let dz = Math.sin(sweepFwd);
-      let dy = vDihedral;
-      const dLen = Math.hypot(dx, dy, dz) || 1;
-      dx /= dLen; dy /= dLen; dz /= dLen;
+      // Horizontal unit launch direction in XZ plane
+      const hx = side * Math.cos(sweepFwd);
+      const hz = Math.sin(sweepFwd);
 
-      // Exact mirror-symmetric orthogonal blade width vector
-      let bx = -side * dz, bz = side * dx;
-      const bLen = Math.hypot(bx, bz) || 1;
-      bx /= bLen; bz /= bLen;
-      const wx = bx * Math.cos(tilt), wy = Math.sin(tilt), wz = bz * Math.cos(tilt);
+      // Exact mirror-symmetric horizontal orthogonal blade width vector
+      const wx = -side * hz, wy = 0.0, wz = side * hx;
 
       const rings = [];
+      let arcR = 0.0, arcY = 0.0;
+      const ds = 1.0 / leafSegs;
       for (let seg = 0; seg <= leafSegs; seg++) {
         const f = seg / leafSegs;
-        const px = dx * f;
-        const py = dy * f - (0.30 * f * f + 0.70 * f * f * f) * droopAmt;
-        const pz = dz * f;
-        const w = (f < 0.22 ? (0.72 + (f / 0.22) * 0.28) : Math.pow(1.0 - (f - 0.22) / 0.78, 0.62));
+        if (seg > 0) {
+          // Midpoint integration of constant-curvature circular arc (exact arc-length, zero kink)
+          const fMid = (seg - 0.5) / leafSegs;
+          const ang = startPitch - bendArc * fMid;
+          arcR += Math.cos(ang) * ds;
+          arcY += Math.sin(ang) * ds;
+        }
+        const px = hx * arcR;
+        const py = arcY;
+        const pz = hz * arcR;
+        // C-infinity smooth lanceolate blade width (zero piecewise corner at base)
+        const w = (0.72 + 0.28 * Math.sin(f * Math.PI)) * Math.pow(1.0 - f * 0.90, 0.46);
         tmpCol.copy(colBase).lerp(colMid, Math.min(f * 1.45, 1.0)).lerp(colTip, Math.max(0, (f - 0.42) / 0.58));
         rings.push({
           f, px, py, pz, w,

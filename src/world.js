@@ -455,7 +455,7 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
   geometry.setAttribute('aDepth', new THREE.BufferAttribute(depths, 1));
 
   const gpgpu = renderer ? new GPGPUWater(renderer, isPhone ? 160 : 224, WATER_W, WATER_H) : null;
-  const causticsGen = renderer ? new CausticsGenerator(new THREE.PlaneGeometry(2, 2, isPhone ? 36 : 56, isPhone ? 36 : 56), isPhone ? 192 : 384) : null;
+  const causticsGen = null; // Replaced coarse triangle-faceted caustics pass with smooth GPGPU-warped seabed caustic web
 
   const isPortrait = typeof window !== 'undefined' && window.innerHeight > window.innerWidth;
   const reflW = isPhone ? (isPortrait ? 128 : 224) : 320;
@@ -535,6 +535,19 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
         return clamp(gc, 0.0, 1.0);
       }
 
+    // Organic dual-layer sunlit water caustic web (smooth, delicate filaments — zero blocky triangle artifacts)
+    float causticWeb(vec2 p, float t) {
+      vec2 p1 = p * 1.45 + vec2(t * 0.24, -t * 0.18);
+      vec2 p2 = mat2(0.80, -0.60, 0.60, 0.80) * p * 1.85 + vec2(-t * 0.21, t * 0.26);
+      float w1 = sin(p1.x + sin(p1.y * 1.3 + t * 0.65)) * cos(p1.y + cos(p1.x * 1.2 - t * 0.55));
+      float w2 = sin(p2.x - cos(p2.y * 1.25 - t * 0.58)) * cos(p2.y + sin(p2.x * 1.15 + t * 0.72));
+      // Sharp bright filament ridges where refracted waves converge
+      float r1 = 1.0 - abs(w1);
+      float r2 = 1.0 - abs(w2);
+      float web = pow(clamp(r1 * r2, 0.0, 1.0), 3.4);
+      return web;
+    }
+
     void main() {
       vec2 ndc = (vClipPos.xy / vClipPos.w) * 0.5 + 0.5;
       vec2 screenUv = clamp(ndc, vec2(0.002), vec2(0.998));
@@ -565,18 +578,16 @@ function createOasisWater(sunDir, renderer, isPhone = false) {
       vec3 underwaterLand = validRefr ? bgRefr.rgb : bgCenter.rgb;
       float optPath = validRefr ? max(0.0, bgRefr.a - vViewZ) : trueWaterPath;
 
-      // Exact Water-Sim CausticsGenerator projected onto the real refracted seabed
-      vec2 refrXZ = vWorldPos.xz + refrView.xz * min(optPath, 2.4) * 0.78;
+      // Delicate sunlit caustics projected onto the real refracted seabed, warped smoothly by GPGPU ripples
+      vec2 refrXZ = vWorldPos.xz + refrView.xz * min(optPath, 2.4) * 0.72;
       vec3 causLight = normalize(vec3(L.x * 0.35, max(0.78, L.y + 0.52), L.z * 0.35));
       vec3 refrLight = refract(-causLight, vec3(0.0, 1.0, 0.0), 1.0 / 1.333);
-      vec2 refrSimUv = vec2(refrXZ.x / 30.0 + 0.5, 0.5 - (refrXZ.y - 2.0) / 26.0);
-      vec2 poolXZ = vec2(refrSimUv.x * 2.0 - 1.0, 1.0 - refrSimUv.y * 2.0);
-      vec2 causticsUv = clamp((poolXZ - refrLight.xz / refrLight.y) * 0.5 + 0.5, vec2(0.02), vec2(0.98));
-      float cG = texture(uCausticsMap, causticsUv).r;
-      vec3 rawCaus = vec3(max(0.0, cG - 0.236));
-      vec3 softCaus = (rawCaus * 1.35) / (vec3(1.0) + rawCaus * 2.25);
-      float simInner = smoothstep(0.08, 0.16, min(min(vSimUv.x, 1.0 - vSimUv.x), min(vSimUv.y, 1.0 - vSimUv.y)));
-      vec3 causticLin = softCaus * vec3(1.00, 0.98, 0.88) * 1.45 * exp(-vertDepth * 0.55) * smoothstep(0.03, 0.22, vertDepth) * simInner;
+      vec2 seabedCausXZ = refrXZ - (refrLight.xz / min(refrLight.y, -0.25)) * min(vertDepth, 2.2) + simN * (0.42 + vertDepth * 0.35);
+      float web = causticWeb(seabedCausXZ, uTime * 0.95);
+      // Soft ripple-focus boost from GPGPU wave slope energy (zero blocky triangle artifacts!)
+      float rippleFocus = smoothstep(0.02, 0.28, length(simN)) * 0.55;
+      float causDepthFade = smoothstep(0.04, 0.28, vertDepth) * exp(-vertDepth * 0.85);
+      vec3 causticLin = vec3(1.00, 0.97, 0.86) * (web * (0.34 + rippleFocus)) * causDepthFade;
 
       // 2. PHYSICAL COLOR ABSORPTION (BEER-LAMBERT LAW) + UNDERWATER VOLUMETRIC FOG
       // Weight toward vertical depth so shallow submerged sand & sloping shores stay crystal-clear even at grazing angles,
