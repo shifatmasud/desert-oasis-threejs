@@ -118,24 +118,23 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
         #endif
         vec4 worldPos = modelMatrix * lPos;
         vec3 wPos = worldPos.xyz;
-        vec3 n = normalize(mat3(modelMatrix) * lNorm);
+        vec3 upN = normalize(mat3(modelMatrix) * lNorm);
         vec3 viewDir = normalize(cameraPosition - wPos);
-        if (dot(n, viewDir) < 0.0) n = -n;
+        vec3 n = dot(upN, viewDir) < 0.0 ? -upN : upN;
 
-        // Exact Three.js Lambert + HemisphereLight + DirectionalLight + golden-hour SSS
+        // Two-sided translucent foliage lighting (prevents L/R frond sides from snapping to opposite brightness near grazing angles)
         float crownAO = smoothstep(0.04, 0.40, uv.y);
-        float leafVar = 0.92 + 0.16 * sin(wPos.x * 5.7 + wPos.z * 4.3) * cos(wPos.y * 7.1);
-        vec3 albedo = color * mix(0.66, 1.0, crownAO) * leafVar;
+        vec3 albedo = color * mix(0.66, 1.0, crownAO);
         vec3 sunD = normalize(uSunDir);
-        float ndl = max(dot(n, sunD), 0.0);
-        vec3 hemiCol = mix(vec3(0.74, 0.62, 0.48), vec3(0.28, 0.56, 0.84), n.y * 0.5 + 0.5) * 1.05;
+        float ndl = max(dot(upN, sunD), 0.0) * 0.35 + abs(dot(upN, sunD)) * 0.65;
+        vec3 hemiCol = mix(vec3(0.74, 0.62, 0.48), vec3(0.28, 0.56, 0.84), abs(upN.y) * 0.5 + 0.5) * 1.05;
         vec3 sunCol = vec3(1.0, 0.94, 0.82) * (3.65 * 0.31830989);
         float pShadow = 1.0;
         if (uHasShadow > 0.5) {
-          vec4 sc4 = uShadowMatrix * vec4(wPos + n * 0.08, 1.0);
+          vec4 sc4 = uShadowMatrix * vec4(wPos + upN * 0.08, 1.0);
           vec3 sc = sc4.xyz / sc4.w;
           if (sc.x > 0.002 && sc.x < 0.998 && sc.y > 0.002 && sc.y < 0.998 && sc.z <= 1.0) {
-            pShadow = mix(0.48, 1.0, step(sc.z - 0.0028, texture(uShadowMap, sc.xy).r));
+            pShadow = mix(0.66, 1.0, step(sc.z - 0.0028, texture(uShadowMap, sc.xy).r));
           }
         }
         vec3 lin = albedo * (hemiCol * 0.31830989 + sunCol * ndl * pShadow);
@@ -319,85 +318,106 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
       }
     }
 
-    // Anatomically accurate Phoenix dactylifera pinnae:
-    // 24-30 tightly packed, slender sword-like leaflets per side with true orthogonal Frenet blade orientation & smooth 3-seg curve!
-    const pairs = isPhone ? 38 : 48, leafSegs = 2;
-    // Enriched natural oasis palm greens (deeper emerald base -> lush sunlit mid -> vibrant warm-green tip)
+    // 1 canonical symmetric 3D leaflet-pair group (5 smooth curve segments, zero randomness) reused along the spine
+    const pairs = isPhone ? 36 : 44, leafSegs = 5;
     const colBase = new THREE.Color('#243e12');
     const colMid  = new THREE.Color('#3e631e');
     const colTip  = new THREE.Color('#638232');
     const tmpCol  = new THREE.Color();
 
+    // Build ONE canonical unit leaflet-pair template (left & right are exact X-mirror twins)
+    const sweepFwd = 0.68;
+    const vDihedral = 0.06;
+    const droopAmt = 0.38;
+    const tilt = 0.0; // coplanar blade orientation so L and R sides match identically from every 3/4 camera angle
+    const unitPair = [];
+    for (const side of [-1, 1]) {
+      let dx = side * Math.cos(sweepFwd);
+      let dz = Math.sin(sweepFwd);
+      let dy = vDihedral;
+      const dLen = Math.hypot(dx, dy, dz) || 1;
+      dx /= dLen; dy /= dLen; dz /= dLen;
+
+      // Exact mirror-symmetric orthogonal blade width vector
+      let bx = -side * dz, bz = side * dx;
+      const bLen = Math.hypot(bx, bz) || 1;
+      bx /= bLen; bz /= bLen;
+      const wx = bx * Math.cos(tilt), wy = Math.sin(tilt), wz = bz * Math.cos(tilt);
+
+      const rings = [];
+      for (let seg = 0; seg <= leafSegs; seg++) {
+        const f = seg / leafSegs;
+        const px = dx * f;
+        const py = dy * f - (0.30 * f * f + 0.70 * f * f * f) * droopAmt;
+        const pz = dz * f;
+        const w = (f < 0.22 ? (0.72 + (f / 0.22) * 0.28) : Math.pow(1.0 - (f - 0.22) / 0.78, 0.62));
+        tmpCol.copy(colBase).lerp(colMid, Math.min(f * 1.45, 1.0)).lerp(colTip, Math.max(0, (f - 0.42) / 0.58));
+        rings.push({
+          f, px, py, pz, w,
+          r: tmpCol.r, g: tmpCol.g, b: tmpCol.b,
+          u: side < 0 ? (seg < leafSegs ? 0.5 - f * 0.48 : 0.02) : (seg < leafSegs ? 0.5 + f * 0.48 : 0.98),
+        });
+      }
+      unitPair.push({ side, wx, wy, wz, rings });
+    }
+
+    // Reuse the single canonical leaflet-pair group along the rachis spine (zero randomness)
     for (let i = 0; i < pairs; i++) {
       const t = 0.11 + (i / (pairs - 1)) * 0.88;
       const [rx, ry, rz] = rachisPos(t);
       const [, ty, tz] = rachisTangent(t);
+      // Spine pitch rotation in YZ plane so the reused pair follows the arching rachis smoothly
       const env = Math.sin(Math.pow((t - 0.08) / 0.92, 0.72) * Math.PI);
-      const baseLen = (0.44 + env * 1.05) * (0.92 + rng() * 0.16);
-      // Slender lance-shaped leaflet half-width (~3-5 cm realistic date palm blade, zero paddle artifacts!)
-      const baseW   = (0.025 + env * 0.028) * (0.92 + rng() * 0.16);
+      const len = 0.44 + env * 1.05;
+      const halfW = 0.023 + env * 0.014;
 
-      for (const side of [-1, 1]) {
+      for (const tpl of unitPair) {
+        const { side, wx, wy, wz, rings } = tpl;
         const vStart = positions.length / 3;
-        const len = baseLen * (0.92 + rng() * 0.16);
-        // Forward sweep ~38-55 deg along rachis + crisp upward V-dihedral (~28 deg)
-        const sweepFwd = 0.56 + t * 0.34 + (rng() - 0.5) * 0.10;
-        const vDihedral = 0.36 * (1.0 - t * 0.32) + (rng() - 0.5) * 0.12;
-        const droopAmt = (0.24 + env * 0.34) * (0.85 + rng() * 0.30);
-        const shadeVar = 0.86 + rng() * 0.28;
+        // Rotate blade width vector by rachis YZ tangent (up = [0, tz, -ty], fwd = [0, ty, tz])
+        const rwx = wx;
+        const rwy = wy * tz + wz * ty;
+        const rwz = -wy * ty + wz * tz;
 
-        // Exact normalized 3D leaflet launch direction
-        let dx = side * Math.cos(sweepFwd);
-        let dz = Math.sin(sweepFwd) * tz;
-        let dy = vDihedral + Math.sin(sweepFwd) * ty;
-        const dLen = Math.hypot(dx, dy, dz) || 1;
-        dx /= dLen; dy /= dLen; dz /= dLen;
+        for (let seg = 0; seg <= leafSegs; seg++) {
+          const rg = rings[seg];
+          const lx = rg.px * len;
+          const ly = rg.py * len;
+          const lz = rg.pz * len;
+          const px = rx + lx;
+          const py = ry + ly * tz + lz * ty;
+          const pz = rz - ly * ty + lz * tz;
+          const w = rg.w * halfW;
 
-        // True orthogonal blade width vector: cross(dir, up) tilted slightly into the V-fold
-        let bx = -dz, by = 0.0, bz = dx;
-        const bLen = Math.hypot(bx, bz) || 1;
-        bx /= bLen; bz /= bLen;
-        // Tilt blade ~25 deg upward so leaflets read cleanly with 3D volume from all camera angles
-        const tilt = 0.42;
-        const wx = bx * Math.cos(tilt), wy = Math.sin(tilt), wz = bz * Math.cos(tilt);
-
-        for (let s = 0; s <= leafSegs; s++) {
-          const f = s / leafSegs;
-          const dist = f * len;
-          const px = rx + dx * dist;
-          const py = ry + dy * dist - (0.30 * f * f + 0.70 * f * f * f) * droopAmt * len;
-          const pz = rz + dz * dist;
-          // Smooth lanceolate taper: swells gently at f=0.28, tapers to razor needle tip at f=1.0
-          const w = baseW * (f < 0.28 ? (0.42 + (f / 0.28) * 0.58) : Math.pow(1.0 - (f - 0.28) / 0.72, 0.78));
-
-          tmpCol.copy(colBase).lerp(colMid, Math.min(f * 1.45, 1.0)).lerp(colTip, Math.max(0, (f - 0.42) / 0.58));
-          const rC = Math.min(1, tmpCol.r * shadeVar);
-          const gC = Math.min(1, tmpCol.g * shadeVar);
-          const bC = Math.min(1, tmpCol.b * shadeVar);
-
-          if (s < leafSegs) {
+          if (seg < leafSegs) {
             positions.push(
-              px - wx * w, py - wy * w, pz - wz * w,
-              px + wx * w, py + wy * w, pz + wz * w
+              px - rwx * w, py - rwy * w, pz - rwz * w,
+              px + rwx * w, py + rwy * w, pz + rwz * w
             );
-            const uEdge = side < 0 ? 0.5 - f * 0.48 : 0.5 + f * 0.48;
-            uvs.push(uEdge, t,  uEdge, t);
-            colors.push(rC * 0.90, gC * 0.90, bC * 0.90,  rC * 1.10, gC * 1.10, bC * 1.10);
+            uvs.push(rg.u, t,  rg.u, t);
+            colors.push(rg.r, rg.g, rg.b,  rg.r, rg.g, rg.b);
           } else {
             positions.push(px, py, pz);
-            const uEdge = side < 0 ? 0.02 : 0.98;
-            uvs.push(uEdge, t);
-            colors.push(rC * 1.12, gC * 1.12, bC * 1.12);
+            uvs.push(rg.u, t);
+            colors.push(rg.r * 1.08, rg.g * 1.08, rg.b * 1.08);
           }
         }
 
-        // Clean 2-edge ribbon quads + sharp needle tip (5 triangles per leaflet!)
-        for (let s = 0; s < leafSegs - 1; s++) {
-          const r0 = vStart + s * 2, r1 = r0 + 2;
-          indices.push(r0, r1, r0 + 1,  r0 + 1, r1, r1 + 1);
+        // Mirrored upward winding on both sides (9 triangles per leaflet)
+        for (let seg = 0; seg < leafSegs - 1; seg++) {
+          const r0 = vStart + seg * 2, r1 = r0 + 2;
+          if (side > 0) {
+            indices.push(r0, r0 + 1, r1,  r0 + 1, r1 + 1, r1);
+          } else {
+            indices.push(r0, r1, r0 + 1,  r0 + 1, r1, r1 + 1);
+          }
         }
         const rLast = vStart + (leafSegs - 1) * 2, tipV = rLast + 2;
-        indices.push(rLast, tipV, rLast + 1);
+        if (side > 0) {
+          indices.push(rLast, rLast + 1, tipV);
+        } else {
+          indices.push(rLast, tipV, rLast + 1);
+        }
       }
     }
 
@@ -467,16 +487,16 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
   }
 
   const PALM_SPECS = [
-    { x: -6.55, z: 10.6, h: 6.2, arcX:  1.15, arcZ: -0.35, baseR: 0.24, topR: 0.11, frondScale: 0.88, count: isPhone ? 28 : 32, hero: true },
-    { x:  6.55, z: 10.4, h: 6.3, arcX: -1.15, arcZ: -0.30, baseR: 0.24, topR: 0.11, frondScale: 0.86, count: isPhone ? 28 : 32, hero: true },
-    { x: -12.6, z:  3.2, h: 4.1, arcX: 0.95, arcZ: 0.25, baseR: 0.23, topR: 0.11, frondScale: 0.72, count: isPhone ? 20 : 24, hero: false },
-    { x: -10.6, z: -1.8, h: 5.1, arcX: 1.25, arcZ: 0.35, baseR: 0.25, topR: 0.12, frondScale: 0.80, count: isPhone ? 22 : 26, hero: false },
-    { x:  -8.4, z: -6.4, h: 3.3, arcX: 0.72, arcZ: 0.30, baseR: 0.20, topR: 0.09, frondScale: 0.66, count: isPhone ? 18 : 22, hero: false },
-    { x:  -6.4, z: -8.6, h: 4.5, arcX: 0.95, arcZ: 0.40, baseR: 0.23, topR: 0.11, frondScale: 0.74, count: isPhone ? 20 : 24, hero: false },
-    { x:   6.6, z: -8.4, h: 4.5, arcX: -1.00, arcZ: 0.38, baseR: 0.23, topR: 0.11, frondScale: 0.74, count: isPhone ? 20 : 24, hero: false },
-    { x:   8.8, z: -6.2, h: 3.5, arcX: -0.75, arcZ: 0.30, baseR: 0.20, topR: 0.09, frondScale: 0.68, count: isPhone ? 18 : 22, hero: false },
-    { x:  10.8, z: -1.8, h: 4.9, arcX: -1.20, arcZ: 0.25, baseR: 0.25, topR: 0.12, frondScale: 0.78, count: isPhone ? 22 : 26, hero: false },
-    { x:  12.4, z:  3.6, h: 4.2, arcX: -1.05, arcZ: -0.15, baseR: 0.23, topR: 0.11, frondScale: 0.72, count: isPhone ? 20 : 24, hero: false },
+    { x: -6.55, z: 10.6, h: 6.2, arcX:  1.15, arcZ: -0.35, baseR: 0.24, topR: 0.11, frondScale: 0.85, count: isPhone ? 26 : 30, hero: true },
+    { x:  6.55, z: 10.4, h: 6.3, arcX: -1.15, arcZ: -0.30, baseR: 0.24, topR: 0.11, frondScale: 0.85, count: isPhone ? 26 : 30, hero: true },
+    { x: -12.6, z:  3.2, h: 4.1, arcX: 0.95, arcZ: 0.25, baseR: 0.23, topR: 0.11, frondScale: 0.80, count: isPhone ? 22 : 26, hero: false },
+    { x: -10.6, z: -1.8, h: 5.1, arcX: 1.25, arcZ: 0.35, baseR: 0.25, topR: 0.12, frondScale: 0.82, count: isPhone ? 22 : 26, hero: false },
+    { x:  -8.4, z: -6.4, h: 3.3, arcX: 0.72, arcZ: 0.30, baseR: 0.20, topR: 0.09, frondScale: 0.78, count: isPhone ? 20 : 24, hero: false },
+    { x:  -6.4, z: -8.6, h: 4.5, arcX: 0.95, arcZ: 0.40, baseR: 0.23, topR: 0.11, frondScale: 0.80, count: isPhone ? 22 : 26, hero: false },
+    { x:   6.6, z: -8.4, h: 4.5, arcX: -1.00, arcZ: 0.38, baseR: 0.23, topR: 0.11, frondScale: 0.80, count: isPhone ? 22 : 26, hero: false },
+    { x:   8.8, z: -6.2, h: 3.5, arcX: -0.75, arcZ: 0.30, baseR: 0.20, topR: 0.09, frondScale: 0.78, count: isPhone ? 20 : 24, hero: false },
+    { x:  10.8, z: -1.8, h: 4.9, arcX: -1.20, arcZ: 0.25, baseR: 0.25, topR: 0.12, frondScale: 0.82, count: isPhone ? 22 : 26, hero: false },
+    { x:  12.4, z:  3.6, h: 4.2, arcX: -1.05, arcZ: -0.15, baseR: 0.23, topR: 0.11, frondScale: 0.80, count: isPhone ? 22 : 26, hero: false },
   ];
 
   const frondGeo = createFrondGeo();
@@ -542,21 +562,19 @@ function createPalmGrove(sunDir, renderer, isPhone = false) {
     appendGeo(baseBulbGeo, bulbMat4);
 
     const totalF = spec.count;
-    const basePhase = rng() * Math.PI * 2;
+    const basePhase = idx * 0.6283185;
     for (let k = 0; k < totalF; k++) {
       const frac = k / (totalF - 1);
-      const yaw = basePhase + k * GOLDEN_ANGLE + (rng() - 0.5) * 0.14;
-      const pitch = THREE.MathUtils.lerp(-1.22, 0.46, Math.pow(frac, 0.86)) + (rng() - 0.5) * 0.14;
-      const roll = (rng() - 0.5) * 0.36;
-      const yOff = THREE.MathUtils.lerp(0.38, -0.14, frac);
-      const stageScale = frac < 0.24 ? THREE.MathUtils.lerp(0.68, 0.98, frac / 0.24) : THREE.MathUtils.lerp(1.12, 0.98, (frac - 0.24) / 0.76);
+      const yaw = basePhase + k * GOLDEN_ANGLE;
+      const pitch = THREE.MathUtils.lerp(-0.92, 0.34, frac);
+      const yOff = THREE.MathUtils.lerp(0.30, -0.10, frac);
 
-      euler.set(pitch, yaw, roll);
+      euler.set(pitch, yaw, 0.0);
       localQuat.setFromEuler(euler);
 
       dummy.position.copy(topPoint).addScaledVector(topTangent, yOff);
       dummy.quaternion.copy(alignQuat).multiply(localQuat);
-      dummy.scale.setScalar(spec.frondScale * stageScale * (0.90 + rng() * 0.22));
+      dummy.scale.setScalar(spec.frondScale);
       dummy.updateMatrix();
       frondMatrices.push(dummy.matrix.clone());
     }
